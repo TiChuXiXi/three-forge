@@ -1,0 +1,4 @@
+# SPIKE 临时底座：空 entry list，真正的树由 boot() 传入的 dsh-base bundle patch 组成。
+# 本文件仅作为 boot() 的 absoluteConfigPath 占位（与 headless profile 的 cordis.yml 同构）。
+# 仅用于验证「DSH 接入场景建模」的可编程链路，验证后即可整目录删除。
+[]
