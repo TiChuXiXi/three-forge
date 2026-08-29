@@ -11,6 +11,7 @@
 | 能力 | 说明 |
 |---|---|
 | 💬 对话建模 | AI 读取 3D 场景快照（结构化场景图），输出动作指令，服务端**确定性执行**并即时渲染——「能调接口就不猜页面」范式（承接 KiKi 界面模式调研）。AI 不生成不可控代码，而是操作可版本化的参数化场景图 |
+| 🤖 Agent 智能体(DSH) | 接入 DeepSeek Harness 作为 Agent 主干：模型通过**工具调用循环**驱动场景动作，能自我纠错（参数被拒自动修正）、感知当前场景（快照注入）、一次对话分多步构建复杂场景；会话记忆与上下文理解较直连 LLM 明显更强，可扩展 MCP 联网检索 |
 | 🔁 多轮修改 | 同一会话持续对话迭代；新开会话继续修改同一模型 |
 | 🧠 会话记忆（双层） | 短期记忆：最近 8 轮滑动窗口 + 早期会话摘要压缩（合并式，不丢关键约束）；长期记忆：模型级结构化事实库（设计意图 / 偏好 / 约定 / 进度），跨会话按需召回拼入 Prompt，同类型覆盖更新 |
 | 🗂 模型管理 | 增删改查、缩略图（canvas 实时截图）、导出 JSON 备份、搜索 |
@@ -50,6 +51,7 @@ npm run dev
 3. 点「连接测试」验证通过后，即可对话建模。
 
 > 兼容任意 OpenAI-compatible 接口：修改 BaseURL / 模型名即可对接 Kimi、千问等（多供应商适配）。
+> **Agent 模式（可选）**：默认走轻量的单动作规划（`agent.mjs`）；将设置项 `agent_mode` 设为 `dsh`（或后端启动环境变量 `DSH_AGENT=1`）即切换为 DeepSeek Harness 驱动的工具循环 Agent（更强记忆 / 纠错 / 场景理解，单步稍慢）。回退路径始终保留。
 > ⚠️ DeepSeek V4 系列已默认在服务端关闭 thinking（`thinking:{type:'disabled'}`），防止 reasoning 耗尽 token 导致 response 为空——切换模型时注意保持该配置或相应调整。
 
 ---
@@ -70,6 +72,8 @@ npm run dev
 ⑤ 记忆沉淀    抽取 设计意图/偏好/约定/进度 → upsert 长期记忆；旧轮次折叠进摘要
 ```
 
+> **Agent 引擎说明**：默认模式为「单动作 JSON 规划」；切换 `agent_mode='dsh'` 后，模型改为通过 DSH 的**工具循环**驱动场景动作——可一次对话连续多次调用 `scene_*` 工具（多版本成链）、对非法参数自我纠错、感知已有场景后精准修改，并支持 `done / ask / error` 终态与危险动作转人工确认。
+
 - **场景快照即「Agent 可操作的页面」**：LLM 不写代码、不直接操作 DOM，而是对结构化场景图（物体/材质/变换/层级）下发指令。这带来可控、可版本化、可回放三大优势，彻底规避 LLM 生成代码不可控的问题。
 - **不可变快照 + 版本树**：每次变更产生一个带 `parent_id` 的新版本节点（构成 DAG）。回滚 = 切换 `current_version`；分支 = 从任意祖先版本继续。
 - **动作协议**：`obj.add / obj.modify / obj.duplicate / obj.delete / obj.set_visible / scene.* / model.*` + 查询类（`snapshot/list`）+ 终态（`done/ask/error`）。危险操作（如 `model.delete`）强制转 `ask` 请求用户确认，AI 绝不静默删除。
@@ -84,7 +88,11 @@ three-forge/
 │  ├─ src/index.mjs            # 路由 + 生产托管 dist + 统一错误处理
 │  ├─ src/db.mjs               # SQLite 建表 + DAO（五表 + 事务）
 │  ├─ src/actions.mjs          # 场景动作解释器（确定性快照变更）
-│  ├─ src/agent.mjs            # Agent 多轮编排（记忆/摘要/版本链）
+│  ├─ src/agent.mjs            # Agent 多轮编排（记忆/摘要/版本链，回退基准）
+│  ├─ src/agent-dsh.mjs        # DSH Agent 旁路（chatDsh，同契约）
+│  ├─ src/dsh-runtime.mjs      # DSH(DeepSeek Harness) 运行时封装
+│  ├─ src/dsh-scene-tools.mjs  # OPS 映射为 DSH 场景工具 + 版本回写
+│  ├─ src/dsh-boot.cordis.yml  # DSH 底座配置（空根占位 / lean 最小底座）
 │  ├─ src/llm.mjs              # OpenAI-compatible 客户端（V4 关 thinking）
 │  ├─ src/prompts.mjs          # System Prompt / 快照序列化 / 记忆抽取 / 摘要压缩
 │  ├─ data/                    # SQLite 数据库文件（gitignore，运行时生成）
@@ -148,6 +156,8 @@ node scripts/cdp-shot.mjs <debugPort> <output.png> <clickSelector>
 - [x] 模型 CRUD / 缩略图 / 导出备份
 - [x] 快照溯源 / 回滚 / 版本分支图 / 分支续改
 - [x] 双层会话记忆 + 赛博朋克 UI
+- [x] DeepSeek Harness (DSH) Agent 接入（工具循环 / 自我纠错 / 场景理解增强）
+- [ ] MCP 联网检索 & 知识扩展（AI 主动联网）
 - [ ] GLB/OBJ 导入 & 参数化品类模板
 - [ ] 材质贴图上传 & 实时属性编辑
 - [ ] 多模型供应商路由 / 向量检索长期记忆（规模化后）
