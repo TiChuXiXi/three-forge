@@ -1,0 +1,179 @@
+# dsh-boot.lean.patch.yml —— 最小可用 DSH 底座（lean 底座）。
+# 仅保留支撑「场景建模 agent」启动与真实工具循环所需的最小插件集，去掉 dsh-base 完整补丁中
+# 大量无关且会向 system prompt 注入 prose 的模型面工具与宿主辅助仓：
+#   - 去掉 tool-bash/tool-pwsh/tool-fs/tool-fs-search/tool-str-replace-editor/tool-jobs/tool-todo/
+#     tool-goal/tool-skill/tool-web/tool-subagent*/tool-workflow/tool-ralph/tool-ask-user 等，避免即使
+#     restrict 隐藏了模型面，其描述文本仍进入 system prompt；
+#   - 去掉 web / web-search-deepseek / 会话标题 / api-gateway / plan-mode / 命令族 / HMR 等宿主辅助。
+# 保留：llm(provider)+agent+agent-loop+session+session-persistence(JSONL root 由运行时覆盖到工作区)+
+#       tools+system-prompt + 必要 sandbox/approval/permission + token-meter/compaction/timeout/spill/
+#       tool-result-pruner + fs-sandbox + agent-instructions。
+# 应用方式：boot() 的 patches 直接给本文件（替代 dsh-base/cordis.patch.yml）；若 boot 失败，
+#           dsh-runtime.mjs 会回退到完整 dsh-base 兜底。
+
+- insert:
+    # 计时器（宿主公共依赖）
+    - id: timer
+      name: '@deepseek-ai/cordis-plugin-timer'
+
+    # LLM 提供商注册表（provider 路由在此解析，scene agent 走 deepseek-official）
+    - id: llm
+      name: '@deepseek-ai/dsh-llm'
+
+    # 会话聚合服务（agent 会话状态挂载在此）
+    - id: session
+      name: '@deepseek-ai/dsh-session'
+
+    # 类型/协议注册表 + loader（dsh-tools 的 schema 编译依赖）
+    - id: typert
+      name: '@deepseek-ai/dsh-typert-registry'
+
+    - id: typert-loader
+      name: '@deepseek-ai/dsh-typert-loader'
+
+    # Agent 服务（agents.create / restrict）
+    - id: agent
+      name: '@deepseek-ai/dsh-agent'
+
+    # 默认模型（provider+model；scene agent 实际显式传入 agentOptions 覆盖）
+    - id: agent-default-model
+      name: '@deepseek-ai/dsh-agent-default-model'
+      config:
+        provider: deepseek-official
+        model: deepseek-v4-flash
+
+    # LLM 重试包装（agent 请求路径消费）
+    - id: llm-retry
+      name: '@deepseek-ai/dsh-llm-retry'
+
+    # 用户设置文档（读 DEEPSEEK baseURL/key 的 settings 命名空间）
+    - id: settings
+      name: '@deepseek-ai/dsh-settings-file'
+
+    # 凭据（从注入的环境 DEEPSEEK_API_KEY 解析，场景 agent 复用项目 settings）
+    - id: credentials
+      name: '@deepseek-ai/dsh-credentials-local'
+
+    # DeepSeek 原生适配器（provider=deepseek-official 的落地实现）
+    - id: llm-deepseek
+      name: '@deepseek-ai/dsh-llm-deepseek'
+
+    # 会话持久化（JSONL 追加日志）。root 由运行时覆盖到工作区，避免沙箱 EPERM。
+    - id: session-persistence-jsonl
+      name: '@deepseek-ai/dsh-session-persistence-jsonl'
+      config:
+        root: !!js dshHomePath('sessions')
+
+    # 子进程（宿主公共基础设施，兜底依赖）
+    - id: subprocess
+      name: '@deepseek-ai/dsh-subprocess-local'
+
+    # 沙箱/审批/权限（tools registry 读取 approval）
+    - id: sandbox
+      name: '@deepseek-ai/dsh-sandbox-local'
+
+    # shell 服务提供者（沙箱执行器，非模型面工具，不注入 prose）：
+    # 提供的 `shell` 服务是 permission-presets 解析权限预设所需；按平台二选一挂载。
+    - id: bash-sandbox
+      name: '@deepseek-ai/dsh-bash-sandbox'
+      disabled: !!js process.platform === 'win32'
+      config:
+        timeoutMs: 60000
+
+    - id: pwsh-sandbox
+      name: '@deepseek-ai/dsh-pwsh-sandbox'
+      disabled: !!js process.platform !== 'win32'
+
+    - id: sandbox-policy
+      name: '@deepseek-ai/dsh-sandbox-policy'
+      config:
+        mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+        workspaceRoot: !!js process.cwd()
+
+    - id: approval
+      name: '@deepseek-ai/dsh-user-approval'
+      config:
+        policy: !!js "(process.env.DSH_PERMISSION_MODE ?? 'workspace-write') === 'danger-full-access' ? 'never' : 'ask'"
+
+    - id: permission
+      name: '@deepseek-ai/dsh-permission-presets'
+      config:
+        presets:
+          read-only:
+            sandbox: read-only
+            approval: ask
+          workspace-write:
+            sandbox: workspace-write
+            approval: ask
+          danger-full-access:
+            sandbox: danger-full-access
+            approval: never
+
+    # shell 环境注入（宿主基础：agent inst 可能读取 env；shell 工具本身未挂载）
+    - id: shell-env
+      name: '@deepseek-ai/dsh-shell-env'
+
+    # 文件系统观察策略（tools/fs 相关基础，仅策略，无 prose 工具）
+    - id: fs-observation-policy
+      name: '@deepseek-ai/dsh-fs-observation-policy'
+
+    # agent 指令注入上限（中性 cwd 下不读取项目 AGENTS.md，避免大段指令）
+    - id: agent-instructions
+      name: '@deepseek-ai/dsh-agent-instructions'
+      config:
+        maxBytes: 65536
+
+    # 令牌计量（host 平面，按会话折叠）
+    - id: token-meter
+      name: '@deepseek-ai/dsh-token-meter'
+
+    # 压缩（基础压缩服务，agent-loop 读取）
+    - id: compaction-basic
+      name: '@deepseek-ai/dsh-compaction-basic'
+
+    # 工具调用超时策略（场景工具走默认超时）
+    - id: timeout-policy
+      name: '@deepseek-ai/dsh-tool-call-timeout-policy'
+
+    # 溢出（超大纲结果溢出到磁盘）
+    - id: spill-local
+      name: '@deepseek-ai/dsh-spill-local'
+
+    - id: spill-policy
+      name: '@deepseek-ai/dsh-spill-policy'
+      config:
+        maxInlineBytes: 50000
+
+    # 持久性检查点（每次模型请求前）
+    - id: session-checkpoint-policy
+      name: '@deepseek-ai/dsh-session-checkpoint-policy'
+
+    # 工具结果裁剪（快照大时按预算截断，保留模型可见结果）
+    - id: tool-result-pruner
+      name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+      config:
+        thresholdChars: 8192
+        headChars: 4096
+        tailChars: 1024
+
+    # ── 每模式都挂载的行（值由各 overlay 声明，此处保留默认） ──
+
+    # 工具注册表（场景工具在此注册；presentation 走 schema 默认 native）
+    - id: tools
+      name: '@deepseek-ai/dsh-tools'
+
+    # 部署 persona（默认空；scene agent 通过 setup 注入 persona/snapshot context）
+    - id: system-prompt
+      name: '@deepseek-ai/dsh-system-prompt'
+      config:
+        persona: ''
+
+    # agent 循环（agents 由运行时按需创建，默认空）
+    - id: agent-loop
+      name: '@deepseek-ai/dsh-agent-loop'
+      config:
+        agents: []
+
+    # 沙箱文件系统提供者（工具/fs 基础；cwd 由启动环境中立）
+    - id: fs-sandbox
+      name: '@deepseek-ai/dsh-fs-sandbox'

@@ -1,0 +1,3 @@
+# DSH boot 空根配置：真正的插件树由 boot() 传入的 dsh-base bundle patch 组成。
+# 与 spike 的 cordis.yml 同构，仅作为 boot() 的 absoluteConfigPath 占位。
+[]

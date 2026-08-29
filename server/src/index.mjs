@@ -7,7 +7,8 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import * as db from './db.mjs'
-import { chat, AgentError } from './agent.mjs'
+import { chat, useDsh, AgentError } from './agent.mjs'
+import { chatDsh } from './agent-dsh.mjs'
 import { testLlm, LlmError } from './llm.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -186,7 +187,8 @@ app.post('/api/sessions/:id/chat', ah(async (req, res) => {
   const session = db.getSession(req.params.id)
   if (!session) throw biz('会话不存在', 404)
   const { content } = req.body || {}
-  const result = await chat(session.id, content)
+  // DSH 旁路开关：useDsh() 为真时走 DSH 工具循环，否则回退 agent.mjs 原逻辑（行为不变）
+  const result = useDsh() ? await chatDsh(session.id, content) : await chat(session.id, content)
   res.json(result)
 }))
 

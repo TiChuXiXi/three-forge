@@ -18,6 +18,7 @@ const showKey = ref(false)
 const saving = ref(false)
 const testing = ref(false)
 const testResult = ref(null) // {kind:'ok'|'error', text}
+const emit = defineEmits(['close'])
 
 async function load() {
   try {
@@ -68,12 +69,23 @@ onMounted(load)
   <div class="settings-view grid-faint">
     <div class="settings-card">
       <div class="settings-head">
-        <Icon name="settings" :size="18" />
-        <h1>LLM 连接设置</h1>
+        <div class="settings-head-title">
+          <Icon name="settings" :size="18" />
+          <h1>LLM 连接设置</h1>
+        </div>
+        <button class="btn btn-ghost back-btn" @click="emit('close')">
+          <Icon name="back" :size="14" />
+          返回
+        </button>
       </div>
       <p class="settings-desc">
         配置 OpenAI 兼容的对话模型接口。所有模型请求由后端代理调用（端口 8787）；Key 仅保存于本地服务端。
       </p>
+
+      <div class="settings-tip">
+        <Icon name="info" :size="14" />
+        配置并保存后，回到模型库新建或打开一个模型即可开始对话建模；底部时间线支持查看版本 / 回滚 / 分支。
+      </div>
 
       <div class="form-field">
         <label class="form-label">Base URL</label>
@@ -163,6 +175,13 @@ onMounted(load)
 .settings-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  color: var(--accent);
+}
+.settings-head-title {
+  display: flex;
+  align-items: center;
   gap: var(--sp-2);
   color: var(--accent);
 }
@@ -173,6 +192,29 @@ onMounted(load)
   color: var(--text-primary);
   font-family: var(--font-title);
   letter-spacing: 0.06em;
+}
+.back-btn {
+  flex: none;
+}
+
+/* 配置操作指引条 */
+.settings-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  margin-bottom: var(--sp-4);
+  border-radius: var(--r-sm);
+  background: var(--alpha-cyan-6);
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  line-height: 1.6;
+}
+.settings-tip svg {
+  color: var(--accent);
+  flex: none;
+  margin-top: 1px;
 }
 
 .settings-desc {

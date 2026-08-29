@@ -6,6 +6,7 @@
 <script setup>
 import { onBeforeUnmount } from 'vue'
 import { store } from '../stores'
+import Icon from '../components/Icon.vue'
 import SceneTree from '../components/SceneTree.vue'
 import ObjectProps from '../components/ObjectProps.vue'
 import ThreeSceneView from '../components/ThreeSceneView.vue'
@@ -15,6 +16,18 @@ import VersionGraph from '../components/VersionGraph.vue'
 
 <template>
   <div class="editor-view">
+    <!-- 页面级操作指引：说明当前所处视图与基本用法 -->
+    <div class="editor-head">
+      <div class="editor-head-left">
+        <span class="editor-title">3D 编辑器</span>
+        <span class="editor-model mono elips">{{ store.currentModel ? store.currentModel.name : '' }}</span>
+      </div>
+      <div class="editor-hint elips">
+        <Icon name="info" :size="14" />
+        在右侧对话框向 AI 描述建模需求；底部时间线支持查看版本 / 回滚 / 分支。
+      </div>
+    </div>
+
     <div class="editor-main">
       <aside class="editor-left">
         <SceneTree />
@@ -42,6 +55,47 @@ import VersionGraph from '../components/VersionGraph.vue'
   flex-direction: column;
   width: 100%;
   position: relative;
+}
+
+/* 页面级操作指引头部：不占过多高度，保证后续布局不被破坏 */
+.editor-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border-default);
+  background: var(--bg-panel);
+}
+.editor-head-left {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.editor-title {
+  font-family: var(--font-title);
+  font-size: var(--fs-14);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--text-primary);
+}
+.editor-model {
+  font-size: var(--fs-12);
+  color: var(--accent);
+}
+.editor-hint {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-12);
+  color: var(--text-muted);
+  min-width: 0;
+}
+.editor-hint svg {
+  color: var(--accent);
+  flex: none;
 }
 
 .editor-main {

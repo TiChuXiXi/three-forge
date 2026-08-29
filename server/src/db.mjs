@@ -101,6 +101,9 @@ const SETTING_DEFAULTS = {
   llm_api_key: process.env.LLM_API_KEY || '',
   llm_model: process.env.LLM_MODEL || 'deepseek-v4-flash',
   llm_provider: process.env.LLM_PROVIDER || '',
+  // Agent 编排模式：'llm' = 现有 actions 节奏器（默认，回退基准）；'dsh' = DSH 工具循环旁路。
+  // 也可由环境变量 DSH_AGENT=1 快捷开启（见 agent.mjs 的 useDsh()）。
+  agent_mode: process.env.AGENT_MODE || 'llm',
 }
 {
   const stmt = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
@@ -417,7 +420,7 @@ export function getSettings() {
 
 /** 部分更新；value 为空串 = 清除该键（api.md §5） */
 export function patchSettings(patch) {
-  const allowed = ['llm_base_url', 'llm_api_key', 'llm_model', 'llm_provider']
+  const allowed = ['llm_base_url', 'llm_api_key', 'llm_model', 'llm_provider', 'agent_mode']
   const stmt = db.prepare(
     `INSERT INTO settings (key, value) VALUES (?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`

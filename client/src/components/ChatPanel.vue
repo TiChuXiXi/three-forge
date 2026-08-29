@@ -240,22 +240,40 @@ async function sendMessage() {
 
 async function refreshAfterChat(res) {
   try {
+    // 1) 同步模型与会话元信息（不触发场景重建）
     const model = res.model
     const sessInfo = res.session
     if (model && store.currentModel) {
       store.currentModel = { ...store.currentModel, ...model }
-      if (model.current_version_id) store.activeVersionId = model.current_version_id
     }
     if (sessInfo && store.currentSession) {
       store.currentSession = { ...store.currentSession, ...sessInfo }
     }
-    const [msgs, versions] = await Promise.all([
+
+    // 2) 并行：消息 / 版本列表 / 模型列表（缩略图、version_count、message_count 一并更新）
+    const [msgs, versions, modelsList] = await Promise.all([
       api.messages.list(store.currentSession.id),
       api.versions.list(store.currentModel.id),
+      api.models.list(),
     ])
     store.messages = msgs
     store.versionList = versions
+    store.models = modelsList
     syncVersions()
+
+    // 3) 重新拉取当前模型快照（不可变整体替换），确保 3D 视口 / 场景树 / 版本图同步
+    //    目标版本：会话当前指向优先，回退到模型当前版本 / 会话内当前操作版本
+    const targetVid =
+      (store.currentSession && store.currentSession.active_version_id) ||
+      store.currentModel.current_version_id ||
+      store.activeVersionId
+    if (targetVid) {
+      const snap = await api.versions.get(store.currentModel.id, targetVid)
+      store.sceneSnapshot = snap.snapshot
+      store.snapshotVersionId = targetVid
+      store.activeVersionId = targetVid
+    }
+
     await loadSessions()
     scrollBottom()
   } catch (e) {
@@ -444,15 +462,15 @@ watch(
       </button>
     </div>
 
-    <!-- 输入区 -->
+    <!-- 输入区：圆角容器 + 内部自动增高 textarea + 右下角发送按钮 -->
     <div class="chat-input">
       <form @submit.prevent="sendMessage">
         <div class="input-wrap">
           <textarea
             v-model="inputText"
-            class="field-textarea"
+            class="chat-textarea"
             rows="1"
-            placeholder="描述你想要的模型修改，例如：把立方体放大到 3 倍…"
+            placeholder="输入你的修改指令…"
             :disabled="disabled"
             @keydown.enter.exact.prevent="sendMessage"
           ></textarea>
@@ -466,6 +484,7 @@ watch(
           </button>
         </div>
       </form>
+      <div class="chat-hint">Enter 发送 · Shift+Enter 换行</div>
     </div>
 
     <!-- 重命名弹层 -->
@@ -712,19 +731,70 @@ watch(
   padding: var(--sp-3);
   border-top: 1px solid var(--border-default);
 }
-.input-wrap {
-  display: flex;
-  gap: var(--sp-2);
-  align-items: flex-end;
+/* 发送提示小字：右对齐、弱化，不喧宾夺主 */
+.chat-hint {
+  margin-top: var(--sp-1);
+  text-align: right;
+  font-size: var(--fs-12);
+  color: var(--text-muted);
+  user-select: none;
 }
-.input-wrap .field-textarea {
+/* 圆角输入容器：边框由容器承担，textarea 透明填充，按钮绝对定位右下角 */
+.input-wrap {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--border-default);
+  background: var(--bg-input);
+  transition: var(--tr-hover);
+}
+/* hover：轻微边框提亮，存在但不突兀 */
+.input-wrap:hover {
+  border-color: var(--c-line-hot);
+}
+/* 聚焦：柔和青光 + 边框变色，替代突兀的矩形 focus-visible 外框 */
+.input-wrap:focus-within {
+  border-color: var(--border-active);
+  box-shadow: 0 0 0 1px var(--border-active), 0 0 14px var(--alpha-cyan-15);
+}
+/* 内部 textarea：自动增高，无默认滚动条 / 无 resize，避免白块 */
+.chat-textarea {
   flex: 1;
-  min-height: 32px;
-  max-height: 96px;
+  width: 100%;
+  /* 初始即多行（约 4 行），内容增多时平滑增高至上限后再滚动 */
+  min-height: 96px;
+  max-height: 160px;
+  padding: var(--sp-2) calc(var(--sp-8) + var(--sp-2)) var(--sp-2) var(--sp-3);
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-13);
   line-height: 1.5;
+  resize: none;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+/* 去掉聚焦时的矩形外框：输入反馈由外层 .input-wrap 的发光提供 */
+.chat-textarea:focus-visible {
+  outline: none;
+}
+.chat-textarea::-webkit-scrollbar {
+  display: none;
+}
+.chat-textarea::placeholder {
+  color: var(--text-muted);
+}
+.chat-textarea:disabled {
+  cursor: not-allowed;
 }
 .send-btn {
-  height: 32px;
+  position: absolute;
+  right: var(--sp-2);
+  bottom: var(--sp-1);
+  height: 28px;
+  min-width: 28px;
+  padding: 0 var(--sp-2);
   flex: none;
 }
 .send-btn:disabled {

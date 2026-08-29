@@ -37,12 +37,19 @@ onMounted(loadSettings)
 <template>
   <div class="app">
     <header class="cmdbar">
-      <div class="brand" @click="goModels">
-        <span class="logo">
-          <Icon name="logo" :size="24" />
-        </span>
-        <span class="brand-name">NEXUS FORGE</span>
-        <span class="brand-sub">AI 3D 建模工坊</span>
+      <div class="cmdbar-left">
+        <!-- 非模型视图时提供返回入口，避免用户不知如何回首页 -->
+        <button v-if="store.view !== 'models'" class="btn btn-ghost back-btn" @click="goModels">
+          <Icon name="back" :size="16" />
+          返回模型库
+        </button>
+        <div class="brand" @click="goModels">
+          <span class="logo">
+            <Icon name="logo" :size="24" />
+          </span>
+          <span class="brand-name">NEXUS FORGE</span>
+          <span class="brand-sub">AI 3D 建模工坊</span>
+        </div>
       </div>
 
       <div class="cmdbar-right">
@@ -93,6 +100,16 @@ onMounted(loadSettings)
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border-default);
   gap: var(--sp-3);
+}
+
+.cmdbar-left {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.back-btn {
+  flex: none;
 }
 
 .brand {

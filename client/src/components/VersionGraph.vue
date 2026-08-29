@@ -1,57 +1,63 @@
 <!--
-  VersionGraph：底部版本分支图抽屉（高 240px，可折叠）
-  - GET versions 渲染 SVG DAG：横向 v1..vn 圆点 + 父→子连线；根空心；当前版本青色发光
-  - hover tooltip 显示 label/动作/时间；节点选中出现「回滚到此」+「从此分支」按钮
-  - 回滚：PATCH current-version + 刷新；分支：POST versions/branch + 刷新 + 提示
+  VersionGraph：底部版本时间线抽屉（高 240px，可折叠）
+  - 横向滚动列表：按 created_at 升序从左到右排列，父→子/时间序列用水平连接线
+  - 隐藏滚动条，依靠左右两侧箭头按钮滚动（到边界时对应箭头禁用）
+  - 节点：vN + label + 时间；当前版本青色发光、根版本空心、分支子节点带「分支 n」角标
+  - 点击节点出现选中态，提供查看此版本 / 回滚到此 / 从此分支 三个动作
+     · 查看此版本：加载该版本快照到 3D 视口，但不改动模型 current_version_id
+     · 回滚：PATCH current-version + 刷新；分支：POST versions/branch + 刷新 + 提示
 -->
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { store, notify, syncVersionNo, versionNo, fmtTime } from '../stores'
 import { api } from '../api'
 import Icon from './Icon.vue'
 
 const selectedVersion = ref(null)
 const busy = ref(false)
+const scrollRef = ref(null)
+const canLeft = ref(false)
+const canRight = ref(false)
+const SCROLL_STEP = 240
 
-// 版本节点（升序）与深度分层布局
+// 版本节点（升序）+ 分支元数据
 const nodes = computed(() => {
   const list = [...store.versionList].sort((a, b) => a.created_at - b.created_at)
-  const idTo = new Map(list.map((v) => [v.id, v]))
-  const depthOf = new Map()
-  const walk = (v) => {
-    if (depthOf.has(v.id)) return depthOf.get(v.id)
-    const d = v.parent_id && idTo.has(v.parent_id) ? walk(idTo.get(v.parent_id)) + 1 : 0
-    depthOf.set(v.id, d)
-    return d
-  }
-  list.forEach((v) => walk(v))
-  return list.map((v, i) => ({
-    ...v,
-    index: i,
-    depth: depthOf.get(v.id),
-    no: versionNo(v.id),
-    isRoot: !v.parent_id,
-    isCurrent: store.currentModel && v.id === store.currentModel.current_version_id,
-  }))
+  // 序号映射：给 branch 角标与父节点提示使用
+  const noOf = {}
+  list.forEach((v) => {
+    noOf[v.id] = versionNo(v.id)
+  })
+  // 统计每个父节点的直接子节点（升序），第一个子节点视为主线延续，其余为分支
+  const childIds = new Map() // parentId -> [child...]
+  const branchIndex = new Map() // nodeId -> 兄弟中的序号（0=主线延续，不标注）
+  list.forEach((v) => {
+    if (v.parent_id) {
+      if (!childIds.has(v.parent_id)) childIds.set(v.parent_id, [])
+      childIds.get(v.parent_id).push(v)
+    }
+  })
+  childIds.forEach((arr) => arr.sort((a, b) => a.created_at - b.created_at))
+  childIds.forEach((arr) => arr.forEach((v, i) => branchIndex.set(v.id, i)))
+
+  return list.map((v) => {
+    const idx = branchIndex.get(v.id)
+    return {
+      ...v,
+      no: noOf[v.id],
+      parentNo: v.parent_id ? noOf[v.parent_id] : null,
+      isRoot: !v.parent_id,
+      isCurrent: store.currentModel && v.id === store.currentModel.current_version_id,
+      branchNo: idx !== undefined && idx > 0 ? idx : null, // 0 主线延续不标；>0 为「分支 n」
+    }
+  })
 })
 
-const STEP_X = 56
-const STEP_Y = 56
-const PAD = { x: 28, y: 28 }
-const svgW = computed(() => nodes.value.length * STEP_X + PAD.x * 2)
-const svgH = computed(() => {
-  const d = nodes.value.reduce((m, n) => Math.max(m, n.depth), 0)
-  return d * STEP_Y + PAD.y * 2 + 20
-})
-
-function pos(n) {
-  return { x: PAD.x + n.index * STEP_X, y: PAD.y + n.depth * STEP_Y }
-}
-
-// 父节点坐标（防御：父缺失则退化为同层遮挡处理——正常由后端保证父链存在）
-function parentPos(n) {
-  const p = n.parent_id ? nodes.value.find((x) => x.id === n.parent_id) : null
-  return p ? pos(p) : pos(n)
+function shortTime(ms) {
+  if (!ms) return ''
+  const d = new Date(ms)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 function actionText(n) {
@@ -73,12 +79,34 @@ function actionText(n) {
   return String(n.action)
 }
 
+function nodeTitle(n) {
+  let t = `${n.no || n.id} · ${n.label || actionText(n)} · ${fmtTime(n.created_at)}`
+  if (n.isCurrent) t += ' · 当前版本'
+  if (n.parentNo) t += ` · 自 v${n.parentNo}`
+  if (n.branchNo) t += ` · 分支 ${n.branchNo}`
+  return t + ' · 双击预览'
+}
+
 function toggle() {
   store.graphOpen = !store.graphOpen
 }
 
+// 双击预览保护：300ms 内的第二次 click（双击前奏）不再切换选中，避免双击时选中态抖动
+let lastClickAt = 0
 function selectNode(n) {
+  const now = Date.now()
+  if (now - lastClickAt < 300) {
+    lastClickAt = now
+    return
+  }
+  lastClickAt = now
   selectedVersion.value = selectedVersion.value && selectedVersion.value.id === n.id ? null : n
+}
+
+// 双击节点：确保选中该版本后再加载快照预览（onInspect 内部读取 selectedVersion）
+function onInspectNode(n) {
+  selectedVersion.value = n
+  onInspect()
 }
 
 async function refresh() {
@@ -92,9 +120,26 @@ async function refresh() {
 async function loadSnapshot(vid) {
   const m = store.currentModel
   const v = await api.versions.get(m.id, vid)
+  // 不可变整体替换，仅改渲染快照，不改模型 current_version_id
   store.sceneSnapshot = v.snapshot
   store.snapshotVersionId = vid
   store.activeVersionId = vid
+  store.selectedObjectId = null
+}
+
+async function onInspect() {
+  const m = store.currentModel
+  const n = selectedVersion.value
+  if (!m || !n || busy.value) return
+  busy.value = true
+  try {
+    await loadSnapshot(n.id)
+    notify('info', '已查看版本「' + (n.no || n.id) + '」快照（仅预览，不改动模型当前版本）')
+  } catch (e) {
+    notify('error', e.message)
+  } finally {
+    busy.value = false
+  }
 }
 
 async function onRollback() {
@@ -132,6 +177,33 @@ async function onBranch() {
     busy.value = false
   }
 }
+
+/* ---------- 水平滚动控制 ---------- */
+async function updateScrollState() {
+  await nextTick()
+  const el = scrollRef.value
+  if (!el) return
+  canLeft.value = el.scrollLeft > 2
+  canRight.value = el.scrollLeft < el.scrollWidth - el.clientWidth - 2
+}
+function scrollLeft() {
+  const el = scrollRef.value
+  if (el) el.scrollBy({ left: -SCROLL_STEP, behavior: 'smooth' })
+}
+function scrollRight() {
+  const el = scrollRef.value
+  if (el) el.scrollBy({ left: SCROLL_STEP, behavior: 'smooth' })
+}
+
+watch(
+  () => store.versionList,
+  async () => {
+    await updateScrollState()
+  }
+)
+onMounted(async () => {
+  await updateScrollState()
+})
 </script>
 
 <template>
@@ -139,7 +211,7 @@ async function onBranch() {
     <div class="vg-head">
       <div class="vg-title">
         <Icon name="branch" :size="14" />
-        <span>版本分支图</span>
+        <span>版本时间线</span>
         <span class="vg-count mono">{{ nodes.length }} 节点</span>
       </div>
 
@@ -162,53 +234,35 @@ async function onBranch() {
     </div>
 
     <div class="vg-body">
-      <svg
-        v-if="nodes.length"
-        :width="svgW"
-        :height="svgH"
-        class="vg-svg"
-        :viewBox="`0 0 ${svgW} ${svgH}`"
-      >
-        <!-- 连线：父 → 子 -->
-        <g class="vg-edges">
-          <line
-            v-for="n in nodes"
-            v-show="n.parent_id"
-            :key="'e' + n.id"
-            :x1="parentPos(n).x"
-            :y1="parentPos(n).y"
-            :x2="pos(n).x"
-            :y2="pos(n).y"
-            stroke="url(#vgEdgeGrad)"
-            stroke-width="1.5"
-          />
-        </g>
-        <defs>
-          <linearGradient id="vgEdgeGrad" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stop-color="var(--alpha-cyan-10)" />
-            <stop offset="100%" stop-color="var(--alpha-cyan-45)" />
-          </linearGradient>
-        </defs>
+      <!-- 左右滚动箭头：到边界时对应禁用 -->
+      <button class="vg-arrow vg-arrow-left" :disabled="!canLeft" title="向左滚动" @click="scrollLeft">
+        <Icon name="chevronLeft" :size="18" />
+      </button>
+      <button class="vg-arrow vg-arrow-right" :disabled="!canRight" title="向右滚动" @click="scrollRight">
+        <Icon name="chevronRight" :size="18" />
+      </button>
 
-        <!-- 节点 -->
-        <g
-          v-for="n in nodes"
-          :key="n.id"
-          class="vg-node"
-          :class="{ current: n.isCurrent, selected: selectedVersion && selectedVersion.id === n.id }"
-          :transform="`translate(${pos(n).x}, ${pos(n).y})`"
-          @click="selectNode(n)"
-        >
-          <title>
-            {{ n.no || n.id }} · {{ n.label || actionText(n) }}
-            {{ fmtTime(n.created_at) }}
-            {{ n.isCurrent ? '（当前版本）' : '' }}
-          </title>
-          <circle r="7" :class="{ root: n.isRoot }" class="vg-dot" />
-          <text y="22" text-anchor="middle" class="vg-no mono">{{ n.no || 'v?' }}</text>
-        </g>
-      </svg>
-      <div v-else class="vg-empty">暂无版本记录</div>
+      <div class="vg-scroll" ref="scrollRef" @scroll="updateScrollState">
+        <div v-if="nodes.length" class="vg-track">
+          <template v-for="(n, idx) in nodes" :key="n.id">
+            <div v-if="idx > 0" class="vg-link" aria-hidden="true"></div>
+            <div
+              class="vg-node"
+              :class="{ current: n.isCurrent, selected: selectedVersion && selectedVersion.id === n.id, root: n.isRoot }"
+              :title="nodeTitle(n)"
+              @click="selectNode(n)"
+              @dblclick="onInspectNode(n)"
+            >
+              <span v-if="n.branchNo" class="vg-branch-badge mono" :title="'分支自 v' + n.parentNo">分支 {{ n.branchNo }}</span>
+              <span class="vg-dot"></span>
+              <span class="vg-no mono">{{ n.no || 'v?' }}</span>
+              <span class="vg-label elips">{{ n.label || actionText(n) }}</span>
+              <span class="vg-time mono">{{ shortTime(n.created_at) }}</span>
+            </div>
+          </template>
+        </div>
+        <div v-else class="vg-empty">暂无版本记录</div>
+      </div>
     </div>
   </div>
 </template>
@@ -268,61 +322,157 @@ async function onBranch() {
 }
 
 .vg-body {
+  position: relative;
   flex: 1;
   min-height: 0;
-  overflow: auto;
-  padding: var(--sp-1) var(--sp-2);
+  overflow: hidden;
 }
-.vg-svg {
-  display: block;
-  min-width: 100%;
+
+/* 滚动容器：横向滚动 + 隐藏滚动条 */
+.vg-scroll {
+  height: 100%;
+  overflow-x: scroll;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
+.vg-scroll::-webkit-scrollbar {
+  display: none;
+}
+.vg-track {
+  display: flex;
+  align-items: flex-start;
+  min-width: max-content;
+  padding: var(--sp-2) var(--sp-8);
+}
+
+/* 左右箭头：透明层叠，悬浮于滚动区两端 */
+.vg-arrow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  cursor: pointer;
+  z-index: 5;
+  border: none;
+  transition: var(--tr-hover);
+}
+.vg-arrow:disabled {
+  opacity: 0.28;
+  cursor: not-allowed;
+}
+.vg-arrow:not(:disabled):hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.vg-arrow-left {
+  left: 0;
+  border-right: 1px solid var(--border-default);
+}
+.vg-arrow-right {
+  right: 0;
+  border-left: 1px solid var(--border-default);
+}
+
+/* 节点：固定宽度，纵向排布 [点 / vN / label / 时间] */
+.vg-node {
+  flex: none;
+  width: 96px;
+  padding: var(--sp-2) var(--sp-1);
+  border-radius: var(--radius-card);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-1);
+  cursor: pointer;
+  position: relative;
+  transition: var(--tr-hover);
+}
+.vg-node:hover {
+  background: var(--bg-hover);
+}
+.vg-node.selected {
+  background: var(--bg-hover);
+  box-shadow: 0 0 0 1px var(--border-active) inset;
+}
+
+/* 水平连接线：位于点中心高度（点 12px + padding-top 8px ≈ 中点 13px） */
+.vg-link {
+  flex: none;
+  width: 20px;
+  height: 2px;
+  align-self: flex-start;
+  margin-top: 13px;
+  background: var(--border-default);
+}
+
+/* 版本点 */
+.vg-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: var(--r-full);
+  border: 2px solid var(--text-muted);
+  background: var(--bg-card);
+  flex: none;
+}
+.vg-node.root .vg-dot {
+  background: var(--bg-app);
+  border-style: dashed;
+}
+/* 当前版本：青色 + 发光 */
+.vg-node.current .vg-dot {
+  background: var(--c-cyan);
+  border-color: var(--c-cyan-soft);
+  box-shadow: 0 0 8px var(--alpha-cyan-9d);
+}
+.vg-node.current .vg-no {
+  color: var(--accent);
+  font-weight: 600;
+}
+/* 选中态：品红描边 */
+.vg-node.selected .vg-dot {
+  border-color: var(--c-magenta);
+  box-shadow: 0 0 0 2px var(--alpha-cyan-12);
+}
+
+.vg-no {
+  font-size: var(--fs-14);
+  font-weight: 600;
+  color: var(--text-primary);
+  user-select: none;
+}
+.vg-label {
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+  max-width: 100%;
+}
+.vg-time {
+  font-size: var(--fs-11);
+  color: var(--text-muted);
+}
+
+/* 分支角标：节点右上角 */
+.vg-branch-badge {
+  position: absolute;
+  top: var(--sp-1);
+  right: var(--sp-1);
+  font-size: var(--fs-11);
+  color: var(--accent-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  padding: 0 var(--sp-1);
+  line-height: 14px;
+  background: var(--bg-panel);
+}
+
 .vg-empty {
   padding: var(--sp-6);
   text-align: center;
   color: var(--text-muted);
   font-size: var(--fs-13);
-}
-
-/* 边 */
-.vg-edges line {
-  stroke-linecap: round;
-}
-
-/* 节点 */
-.vg-node {
-  cursor: pointer;
-}
-.vg-dot {
-  fill: var(--bg-card);
-  stroke: var(--text-muted);
-  stroke-width: 1.5;
-}
-.vg-node .root {
-  fill: var(--bg-app);
-  stroke-dasharray: 2 2;
-}
-.vg-no {
-  font-size: var(--fs-12);
-  fill: var(--text-muted);
-  user-select: none;
-}
-/* 当前版本：青色 + 发光 */
-.vg-node.current .vg-dot {
-  fill: var(--c-cyan);
-  stroke: var(--c-cyan-soft);
-  filter: drop-shadow(0 0 5px var(--alpha-cyan-9d));
-}
-.vg-node.current .vg-no {
-  fill: var(--accent);
-  font-weight: 600;
-}
-/* 选中态 */
-.vg-node.selected .vg-dot {
-  stroke: var(--c-magenta);
-  stroke-width: 2.5;
-}
-.vg-node:hover .vg-dot {
-  stroke: var(--c-line-hot);
 }
 </style>

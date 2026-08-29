@@ -19,6 +19,20 @@ const WINDOW_ROUNDS = 8 // 短期记忆窗口：最近 8 轮 user/assistant
 const SUMMARY_TRIGGER = 24 // 会话消息总数超过该值时压缩摘要
 const SUMMARY_MAX_CHARS = 400
 
+/**
+ * DSH 旁路开关：是否在 chat() 时走 DSH 工具循环而非现有动作节奏器。
+ * 支持两种开启方式（任一为真则启用，默认关闭回退现有逻辑）：
+ *   1. 环境变量 DSH_AGENT=1 / true / yes；
+ *   2. settings 表 agent_mode = 'dsh'（可在「设置」中以 PATCH /api/settings 持久化）。
+ * @returns {boolean}
+ */
+export function useDsh() {
+  const envVal = String(process.env.DSH_AGENT || '').toLowerCase()
+  if (envVal === '1' || envVal === 'true' || envVal === 'yes') return true
+  const settings = db.getSettings()
+  return String(settings.agent_mode || '').toLowerCase() === 'dsh'
+}
+
 /** 业务错误（index.mjs 统一转为 HTTP 响应） */
 export class AgentError extends Error {
   constructor(message, status = 400, code = null) {
@@ -262,7 +276,7 @@ export async function chat(sessionId, content) {
 }
 
 /** 终态后：LLM 结构化抽取 设计意图/偏好/约定/进度，覆盖式 upsert（失败静默跳过） */
-async function extractMemoriesIfPossible(modelId, sessionId) {
+export async function extractMemoriesIfPossible(modelId, sessionId) {
   try {
     const history = db.listMessages(sessionId)
     const recent = history.filter((m) => ['user', 'assistant', 'action'].includes(m.role)).slice(-12)
@@ -285,7 +299,7 @@ async function extractMemoriesIfPossible(modelId, sessionId) {
 }
 
 /** 终态后：会话消息数 > 24 时，早期消息 + 旧摘要合并压缩为 ≤400 字新摘要（失败保留旧摘要） */
-async function compressSummaryIfPossible(sessionId) {
+export async function compressSummaryIfPossible(sessionId) {
   try {
     const count = db.countMessages(sessionId)
     if (count <= SUMMARY_TRIGGER) return
