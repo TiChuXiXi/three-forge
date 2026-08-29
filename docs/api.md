@@ -1,0 +1,106 @@
+# NEXUS Forge —— REST API 契约（前后端对接唯一依据）
+
+Base URL：`http://localhost:8787/api`。全部请求/响应 `application/json`。错误统一 `{error: string}` + 4xx/5xx。
+客户端开发时 Vite proxy `/api` → `http://localhost:8787`。生产由 server 静态托管 client/dist。
+
+## 1. 模型 CRUD
+
+| 方法 | 路径 | 请求体 | 响应 |
+|---|---|---|---|
+| GET | /api/models | — | `[{id,name,description,thumbnail,current_version_id,created_at,updated_at,version_count,message_count}]`（按 updated_at 倒序） |
+| POST | /api/models | `{name, description?}` | 完整 model + 自动创建根版本（空场景） |
+| PATCH | /api/models/:id | `{name?, description?}` | 更新后 model |
+| DELETE | /api/models/:id | — | `{ok:true}`（级联删版本/会话/消息/记忆） |
+| POST | /api/models/:id/thumbnail | `{thumbnail: "data:image/png;base64,..."}` | `{ok:true}` |
+| GET | /api/models/:id/export | — | 完整 JSON `{model, versions, sessions}`（下载/备份） |
+
+model 对象：`{id,name,description,thumbnail,current_version_id,created_at,updated_at}`
+
+## 2. 版本与分支
+
+| 方法 | 路径 | 请求体 | 响应 |
+|---|---|---|---|
+| GET | /api/models/:id/versions | — | `[{id,model_id,parent_id,label,action,created_at}]`（含根；不含 snapshot 全量，列表专用） |
+| GET | /api/models/:id/versions/:vid | — | `{id,parent_id,snapshot,label,action,created_at}` |
+| POST | /api/models/:id/versions/branch | `{from_version_id, label?}` | 新版本对象：快照=from 快照等值拷贝，parent=from；模型 current_version_id 更新为新节点 |
+| PATCH | /api/models/:id/current-version | `{version_id}` | `{ok:true, current_version_id}`（回滚；校验版本属于该模型） |
+
+快照对象：见 design.md 第 3 节（scene+objects）。根版本 snapshot = `{"scene":{...默认},"objects":[]}`。
+
+## 3. 会话与消息
+
+| 方法 | 路径 | 请求体 | 响应 |
+|---|---|---|---|
+| GET | /api/models/:id/sessions | — | `[{id,model_id,title,summary,active_version_id,created_at,updated_at,message_count}]` 倒序 |
+| POST | /api/sessions | `{model_id, title?}` | session（active_version_id=模型 current_version_id；无参数 title 默认「新会话」） |
+| PATCH | /api/sessions/:id | `{title?}` | 更新后 session |
+| DELETE | /api/sessions/:id | — | `{ok:true}`（级联消息） |
+| GET | /api/sessions/:id/messages | — | `[{id,role,content,version_id,meta,created_at}]` 正序 |
+| POST | /api/sessions/:id/chat | `{content}` | 见下方 Agent 单轮响应 |
+| POST | /api/sessions/:id/attach-version | `{version_id}` | `{ok:true}`（会话 active_version_id 指向指定版本，前端用于"从某版本继续对话"） |
+
+### Agent 单轮响应（POST chat）
+
+```json
+{
+  "steps": [
+    { "op": "obj.add", "params": {"kind":"box","name":"主体","params":{...},"material":{...},"transform":{...}},
+      "versionId": "v_xxx", "label": "添加立方体「主体」", "touchedId": "o1", "ok": true }
+  ],
+  "final": { "role": "assistant", "content": "已完成：在场景中创建了一个 2x2x2 的品红色立方体……" },
+  "session": { "id": "s_xxx", "summary": "...", "active_version_id": "v_yyy" },
+  "model": { "id": "m_xxx", "name": "...", "current_version_id": "v_yyy" },
+  "error": null
+}
+```
+
+- steps：本回合模型执行的每个动作（含查询/纯文本，此类 op 无 versionId）。前端依次播放动画（高亮 → 步骤横幅），间隔 ~500ms。
+- final：终态助手消息（done/ask/error 的 message；纯文本回复 action 的 message 也可能）。
+- error：LLM 调用失败等系统错误（!=null 时 final 为空），前端提示。HTTP 200。
+- 状态推进规则：变更动作 → 新版本（parent=会话 active_version_id 链上最近产生的版本）；会话与模型的 current 一并更新。
+
+## 4. Agent 动作协议（LLM 单 JSON 输出）
+
+动作 JSON：`{"op":"...","params":{...},"message":"中文说明"}`（message 必填）。枚举：
+
+| op | params | 类型 | 说明 |
+|---|---|---|---|
+| message | `{text}` | 纯文本 | 文本回复（不产生版本） |
+| snapshot | `{}` | 查询 | 向模型回显完整快照（帮助其确认状态，不产生版本） |
+| list | `{target:"objects"|"models"}` | 查询 | 列出物体/模型（不产生版本） |
+| scene.set_bg | `{color}` | 变更 | 背景色 |
+| scene.set_ground | `{visible?, grid?, color?, size?}` | 变更 | 地面/网格 |
+| scene.clear | `{}` | 变更 | 清空全部物体 |
+| obj.add | `{kind,name,params?,material?,transform?,parent?}` | 变更 | 新增物体；kind∈box/sphere/cylinder/cone/torus/plane/text/group/ambient-light/directional-light/point-light；自动分配 id（o1,o2…全局自增） |
+| obj.modify | `{id, name?, params?, material?, transform?}` | 变更 | 部分更新 |
+| obj.duplicate | `{id}` | 变更 | 复制（含子树，新 id，位置偏移 +0.5,0,0.5） |
+| obj.delete | `{id}` | 变更 | 删除物体（含子树） |
+| obj.set_visible | `{id, visible}` | 变更 | 显隐 |
+| obj.select | `{id}` | 查询 | 前端高亮该物体（不产生版本；前端 touchedId 反馈） |
+| model.create | `{name, description?}` | 变更 | 新建模型（响应 steps 里附新模型 id；系统自动切上下文） |
+| model.rename | `{name}` | 变更 | 重命名当前模型 |
+| model.delete | `{}` | 危险 | **必须**先 return ask 类终态 `{"op":"ask","params":{},"message":"确认删除当前模型？"}`，前端确认后用户手动调 REST DELETE；绝不直接执行 |
+| model.list | `{}` | 查询 | 列出模型 |
+| done | `{message}` | 终态 | 任务完成 |
+| ask | `{message}` | 终态 | 向用户提问/请求确认 |
+| error | `{message}` | 终态 | 无法继续 |
+
+- 一次只输出一个动作；只能引用当前快照中存在的 id；不确定时用 snapshot/list 确认；对象命名遵循用户语言（中文优先）。
+- text 类 kind 的 params：`{text, size?, depth?, color?}`；material 规则：三类灯忽略 material；group 忽略 material/params。
+- 数值约定：位置/旋转(弧度)/缩放/尺寸单位均为米；旋转弧度 [-π,π]。
+- 审美引导（写进 system prompt）：对称与比例、低饱和背景 + 高亮主题色、一次改动聚焦一个物体、命名有意义。
+
+## 5. 设置
+
+| 方法 | 路径 | 请求体 | 响应 |
+|---|---|---|---|
+| GET | /api/settings | — | `{llm_base_url, llm_api_key, llm_model, llm_provider}`（key 打码 `sk-***abcd`，empty 则空串） |
+| PATCH | /api/settings | 同字段（key 为空串=清除） | `{ok:true}` |
+| POST | /api/settings/test | — | `{ok:true, model, latency_ms}` 或 4xx `{error}`（真实调用一次最小请求） |
+
+默认值：`llm_base_url=https://api.deepseek.com`，`llm_model=deepseek-v4-flash`，key 空（首启引导设置）。
+
+## 6. 错误码约定
+
+- 400 参数错误 / 404 资源不存在 / 409 状态冲突（如删除非叶版本不允许）。
+- 401 + `{error:"api_key_invalid"}`；429 + `{error:"rate_limited"}`；502 + `{error:"llm_upstream_error"}`（chat/test）。

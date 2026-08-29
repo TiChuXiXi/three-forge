@@ -1,0 +1,287 @@
+// index.mjs —— NEXUS Forge 后端入口
+// Express 路由严格按 docs/api.md 契约实现；JSON 中间件、统一错误处理、CORS 放开（开发用）、
+// 生产模式静态托管 ../client/dist；监听 8787（可用 PORT 环境变量覆盖）；网络错误信息中文化友好。
+
+import express from 'express'
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+import * as db from './db.mjs'
+import { chat, AgentError } from './agent.mjs'
+import { testLlm, LlmError } from './llm.mjs'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const PORT = Number(process.env.PORT) || 8787
+const app = express()
+
+// ---------- 基础中间件 ----------
+// CORS 放开（开发用；生产同源托管 dist 时不受影响）
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization')
+  if (req.method === 'OPTIONS') return res.sendStatus(204)
+  next()
+})
+
+// JSON 解析（thumbnail 为 dataURL，放宽至 2MB）
+app.use(express.json({ limit: '2mb' }))
+
+// 简易请求日志
+app.use((req, res, next) => {
+  const start = Date.now()
+  res.on('finish', () => {
+    console.log(`${req.method} ${req.originalUrl} → ${res.statusCode} (${Date.now() - start}ms)`)
+  })
+  next()
+})
+
+/** async 路由包装：异常统一交给错误中间件 */
+const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next)
+
+/** 业务错误快捷构造 */
+function biz(message, status = 400, code = null) {
+  return new AgentError(message, status, code)
+}
+
+// ============================================================
+// §1 模型 CRUD
+// ============================================================
+app.get('/api/models', (_req, res) => {
+  res.json(db.listModels())
+})
+
+app.post('/api/models', (req, res) => {
+  const { name, description } = req.body || {}
+  if (typeof name !== 'string' || name.trim() === '') {
+    throw biz('name 不能为空', 400)
+  }
+  const model = db.createModel(name.trim(), description || '')
+  res.status(201).json(model)
+})
+
+// 单个模型（含统计；供列表/详情使用，与 GET /api/models 字段一致）
+app.get('/api/models/:id', (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+  res.json(model)
+})
+
+app.patch('/api/models/:id', (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+  const patch = req.body || {}
+  for (const key of ['name', 'description']) {
+    if (Object.prototype.hasOwnProperty.call(patch, key) && typeof patch[key] !== 'string') {
+      throw biz(`${key} 必须是字符串`, 400)
+    }
+  }
+  res.json(db.updateModel(model.id, patch))
+})
+
+app.delete('/api/models/:id', (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+  db.deleteModel(model.id)
+  res.json({ ok: true })
+})
+
+app.post('/api/models/:id/thumbnail', (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+  const { thumbnail } = req.body || {}
+  if (typeof thumbnail !== 'string' || !thumbnail.startsWith('data:')) {
+    throw biz('thumbnail 必须是 dataURL 字符串（data:image/...;base64,...）', 400)
+  }
+  db.setModelThumbnail(model.id, thumbnail)
+  res.json({ ok: true })
+})
+
+app.get('/api/models/:id/export', (req, res) => {
+  const exported = db.exportModel(req.params.id)
+  if (!exported) throw biz('模型不存在', 404)
+  res.json(exported)
+})
+
+// ============================================================
+// §2 版本与分支
+// ============================================================
+app.get('/api/models/:id/versions', (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+  res.json(db.listVersions(model.id))
+})
+
+app.get('/api/models/:id/versions/:vid', (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+  const version = db.getVersion(model.id, req.params.vid)
+  if (!version) throw biz('版本不存在', 404)
+  res.json(version)
+})
+
+app.post('/api/models/:id/versions/branch', (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+  const { from_version_id, label } = req.body || {}
+  if (typeof from_version_id !== 'string') throw biz('from_version_id 不能为空', 400)
+  const version = db.branchVersion(model.id, from_version_id, typeof label === 'string' ? label : '')
+  if (!version) throw biz('from_version_id 对应的版本不存在或不属于该模型', 404)
+  res.status(201).json(version)
+})
+
+app.patch('/api/models/:id/current-version', (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+  const { version_id } = req.body || {}
+  if (typeof version_id !== 'string') throw biz('version_id 不能为空', 400)
+  if (!db.versionBelongsToModel(version_id, model.id)) {
+    throw biz('版本不存在或不属于该模型', 404)
+  }
+  db.setCurrentVersion(model.id, version_id)
+  res.json({ ok: true, current_version_id: version_id })
+})
+
+// ============================================================
+// §3 会话与消息
+// ============================================================
+app.get('/api/models/:id/sessions', (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+  res.json(db.listSessions(model.id))
+})
+
+app.post('/api/sessions', (req, res) => {
+  const { model_id, title } = req.body || {}
+  if (typeof model_id !== 'string') throw biz('model_id 不能为空', 400)
+  const session = db.createSession(model_id, title || '新会话')
+  if (!session) throw biz('模型不存在，无法创建会话', 404)
+  res.status(201).json(session)
+})
+
+app.patch('/api/sessions/:id', (req, res) => {
+  const session = db.getSession(req.params.id)
+  if (!session) throw biz('会话不存在', 404)
+  const patch = req.body || {}
+  if (Object.prototype.hasOwnProperty.call(patch, 'title') && typeof patch.title !== 'string') {
+    throw biz('title 必须是字符串', 400)
+  }
+  res.json(db.updateSession(session.id, patch))
+})
+
+app.delete('/api/sessions/:id', (req, res) => {
+  const session = db.getSession(req.params.id)
+  if (!session) throw biz('会话不存在', 404)
+  db.deleteSession(session.id)
+  res.json({ ok: true })
+})
+
+app.get('/api/sessions/:id/messages', (req, res) => {
+  const session = db.getSession(req.params.id)
+  if (!session) throw biz('会话不存在', 404)
+  res.json(db.listMessages(session.id))
+})
+
+app.post('/api/sessions/:id/chat', ah(async (req, res) => {
+  const session = db.getSession(req.params.id)
+  if (!session) throw biz('会话不存在', 404)
+  const { content } = req.body || {}
+  const result = await chat(session.id, content)
+  res.json(result)
+}))
+
+app.post('/api/sessions/:id/attach-version', (req, res) => {
+  const session = db.getSession(req.params.id)
+  if (!session) throw biz('会话不存在', 404)
+  const { version_id } = req.body || {}
+  if (typeof version_id !== 'string') throw biz('version_id 不能为空', 400)
+  if (!db.versionBelongsToModel(version_id, session.model_id)) {
+    throw biz('版本不存在或不属于该会话所属模型', 404)
+  }
+  db.attachVersion(session.id, version_id)
+  res.json({ ok: true })
+})
+
+// ============================================================
+// §5 设置
+// ============================================================
+/** API Key 打码：保留前 3 + *** + 后 4；空则空串（api.md §5） */
+function maskKey(key) {
+  if (!key) return ''
+  if (key.length <= 7) return `${key.slice(0, 3)}***`
+  return `${key.slice(0, 3)}***${key.slice(-4)}`
+}
+
+app.get('/api/settings', (_req, res) => {
+  const s = db.getSettings()
+  res.json({
+    llm_base_url: s.llm_base_url || '',
+    llm_api_key: maskKey(s.llm_api_key),
+    llm_model: s.llm_model || '',
+    llm_provider: s.llm_provider || '',
+  })
+})
+
+app.patch('/api/settings', (req, res) => {
+  const patch = req.body || {}
+  if (typeof patch !== 'object' || Array.isArray(patch)) throw biz('请求体必须是对象', 400)
+  const allowed = ['llm_base_url', 'llm_api_key', 'llm_model', 'llm_provider']
+  for (const key of Object.keys(patch)) {
+    if (!allowed.includes(key) || typeof patch[key] !== 'string') {
+      throw biz(`未知设置字段或类型错误: ${key}（允许字符串字段: ${allowed.join('/')}）`, 400)
+    }
+  }
+  db.patchSettings(patch)
+  res.json({ ok: true })
+})
+
+// 连接测试：真实调用一次最小请求（api.md §5）
+app.post('/api/settings/test', ah(async (_req, res) => {
+  const result = await testLlm()
+  res.json(result)
+}))
+
+// ============================================================
+// 生产模式：静态托管 ../client/dist（若已构建；需在 404 兜底之前注册）
+// ============================================================
+const distDir = join(__dirname, '..', '..', 'client', 'dist')
+if (existsSync(distDir)) {
+  app.use(express.static(distDir))
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api')) return next()
+    res.sendFile(join(distDir, 'index.html'))
+  })
+  console.log(`[server] 已托管前端构建产物: ${distDir}`)
+}
+
+// ============================================================
+// 404 兜底 + 统一错误处理
+// ============================================================
+app.use((_req, res) => {
+  res.status(404).json({ error: '接口不存在' })
+})
+
+app.use((err, _req, res, _next) => {
+  if (res.headersSent) return
+  let status = err.status || 500
+  let body = { error: err.message || '服务器内部错误' }
+  if (err instanceof LlmError) {
+    status = err.httpStatus || 502
+    body = { error: err.code }
+  } else if (err instanceof SyntaxError && err.type === 'entity.parse.failed') {
+    status = 400
+    body = { error: '请求体不是合法 JSON' }
+  }
+  if (status >= 500) console.error('[server error]', err)
+  res.status(status).json(body)
+})
+
+// ---------- 启动 ----------
+app.listen(PORT, () => {
+  console.log('=================================================')
+  console.log('  NEXUS Forge 后端服务已启动')
+  console.log(`  监听端口: ${PORT}`)
+  console.log(`  API Base: http://localhost:${PORT}/api`)
+  console.log('  数据库:   server/data/three-forge.db')
+  console.log('=================================================')
+})

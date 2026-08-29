@@ -1,0 +1,340 @@
+/* ==========================================================================
+   NEXUS FORGE · 全站唯一取值来源（Design Tokens + 基础样式）
+   依据 docs/ui-spec.md 第 1 节逐 token 落地；禁止在组件中硬编码色值/间距/圆角/阴影
+   ========================================================================== */
+
+:root {
+  /* Primitive —— 色板 */
+  --c-void:     #07090d;   /* 最深底（应用背景） */
+  --c-panel:    #0d1117;   /* 面板底 */
+  --c-panel-2:  #141a23;   /* 抬升面板 / 卡片 */
+  --c-panel-3:  #1b2430;   /* hover / 输入框底 */
+  --c-line:     rgba(0, 229, 255, .16);   /* 边框（霓虹青 16%） */
+  --c-line-hot: rgba(0, 229, 255, .45);   /* 活跃边框 */
+  --c-cyan:     #00e5ff;   /* 主强调：霓虹青 */
+  --c-cyan-dim: #0a5260;
+  --c-magenta:  #ff2e88;   /* 副强调：品红 */
+  --c-amber:    #ffb300;   /* 警告 */
+  --c-green:    #00ffa3;   /* 成功 */
+  --c-red:      #ff3b5c;   /* 危险 */
+  --c-text-1:   #e6edf3;   /* 主文字 */
+  --c-text-2:   #94a3b8;   /* 次要文字 */
+  --c-text-3:   #556070;   /* 弱化文字 */
+
+  /* Primitive —— 间距（4px 阶梯，禁止中间值） */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px;
+  --sp-6: 24px; --sp-8: 32px; --sp-12: 48px; --sp-16: 64px;
+
+  /* Primitive —— 圆角 / 阴影（阴影仅两档） */
+  --r-sm: 4px; --r-md: 8px; --r-lg: 12px; --r-full: 9999px;
+  --sh-1: 0 1px 0 rgba(0,0,0,.4), 0 0 0 1px rgba(0,229,255,.08);
+  --sh-2: 0 4px 24px rgba(0,0,0,.5), 0 0 0 1px rgba(0,229,255,.14);
+
+  /* Primitive —— 字号阶梯（标题间至少差 4px） */
+  --fs-12: 12px; --fs-13: 13px; --fs-14: 14px; --fs-16: 16px;
+  --fs-20: 20px; --fs-24: 24px; --fs-32: 32px;
+
+  /* 字体：sans 用 Rajdhani（若加载失败回退系统），正文中文回退；数字/代码 monospace */
+  --f-sans: "Rajdhani", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --f-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+
+  /* 动效 */
+  --t-fast: 150ms; --t-base: 200ms; --t-slow: 300ms;
+  --ease: cubic-bezier(.16,1,.3,1);
+
+  /* Semantic */
+  --bg-app:       var(--c-void);
+  --bg-panel:     var(--c-panel);
+  --bg-card:      var(--c-panel-2);
+  --bg-input:     var(--c-panel-3);
+  --bg-hover:     rgba(0,229,255,.06);
+  --border-default: var(--c-line);
+  --border-active:  var(--c-line-hot);
+  --text-primary:   var(--c-text-1);
+  --text-secondary: var(--c-text-2);
+  --text-muted:     var(--c-text-3);
+  --accent:         var(--c-cyan);
+  --accent-2:       var(--c-magenta);
+  --sem-success: var(--c-green); --sem-warning: var(--c-amber);
+  --sem-danger:  var(--c-red);
+  --radius-card: var(--r-md); --radius-button: var(--r-md); --radius-input: var(--r-md);
+  --shadow-card: var(--sh-1); --shadow-panel: var(--sh-2);
+  --font-title: var(--f-sans); --font-body: var(--f-sans); --font-code: var(--f-mono);
+  --tr-hover: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+
+/* ==========================================================================
+   基础样式（全部取用上述 token）
+   ========================================================================== */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: var(--fs-14);
+  line-height: 1.5;
+  /* 深空黑底 + 细网格线（纯色 + 网格，禁止渐变背景） */
+  background-color: var(--bg-app);
+  background-image:
+    linear-gradient(var(--c-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--c-line) 1px, transparent 1px);
+  background-size: 32px 32px;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: var(--alpha-cyan-25);
+}
+
+/* 焦点环：focus-visible 统一青色 2px 焦点环（禁令 11） */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* 滚动条（暗色定制） */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--c-cyan-dim);
+  border-radius: var(--r-full);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-active);
+}
+
+/* ---------- 按钮三档（禁令 4：同屏最多 accent/ghost/danger 三档） ---------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  padding: 0 var(--sp-3);
+  height: 32px;
+  min-width: 32px;
+  border-radius: var(--radius-button);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-13);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  transition: var(--tr-hover);
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 同屏至多两档主按钮；primary 与 ghost 是常态组合 */
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #04131a;
+}
+.btn-primary:hover:not(:disabled) {
+  box-shadow: 0 0 12px var(--alpha-cyan-45);
+  border-color: #7ff3ff;
+}
+.btn-primary:active:not(:disabled) {
+  box-shadow: 0 0 6px var(--alpha-cyan-3);
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: var(--border-default);
+  color: var(--text-secondary);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-active);
+  color: var(--text-primary);
+}
+
+.btn-danger {
+  background: transparent;
+  border-color: var(--alpha-red-45);
+  color: var(--sem-danger);
+}
+.btn-danger:hover:not(:disabled) {
+  background: var(--alpha-red-12);
+  border-color: var(--sem-danger);
+}
+
+/* 方形图标按钮 */
+.btn-icon {
+  padding: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-button);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: var(--tr-hover);
+}
+.btn-icon:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-active);
+  color: var(--text-primary);
+}
+.btn-icon:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.btn-icon.active {
+  color: var(--accent);
+  border-color: var(--border-active);
+  background: var(--bg-hover);
+}
+
+/* ---------- 输入控件 ---------- */
+
+.field-input,
+.field-select,
+.field-textarea {
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--radius-input);
+  border: 1px solid var(--border-default);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: var(--fs-13);
+  transition: var(--tr-hover);
+}
+.field-textarea {
+  height: auto;
+  padding: var(--sp-2) var(--sp-3);
+  resize: vertical;
+}
+.field-input::placeholder,
+.field-textarea::placeholder {
+  color: var(--text-muted);
+}
+.field-input:hover,
+.field-select:hover,
+.field-textarea:hover {
+  border-color: var(--c-line-hot);
+}
+.field-input:disabled,
+.field-select:disabled,
+.field-textarea:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ---------- 文本工具 ---------- */
+
+.elips {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.mono {
+  font-family: var(--font-code);
+}
+
+/* 弱化小字 */
+.muted {
+  color: var(--text-muted);
+  font-size: var(--fs-12);
+}
+
+/* ==========================================================================
+   装饰性基础样式（网格背景 / 扫描线 / 发光态，仅此一处常驻动画）
+   ========================================================================== */
+
+/* 内容区减弱版网格背景（叠加在色块上） */
+.grid-faint {
+  background-image:
+    linear-gradient(var(--c-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--c-line) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* 扫描线：底部抽屉/命令条下方 2px 青色移动光带，唯一常驻动画 */
+.scan-line {
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--c-cyan), transparent);
+  background-size: 200% 100%;
+  animation: scan 6s linear infinite;
+}
+@keyframes scan {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+/* 活跃态青色发光（卡片选中 / 版本图当前节点） */
+.glow-active {
+  box-shadow: 0 0 12px var(--alpha-cyan-15);
+}
+
+/* ==========================================================================
+   派生透明度变体（仅由上方 Primitive 色板经透明度变换而来，供发光/浮层/状态底使用。
+   属于 token 体系而非硬编码色值 —— 源色均可回溯到 --c-cyan/--c-red/--c-amber/
+   --c-green/--c-void；--c-cyan-soft 为 --c-cyan 的高亮变体。）
+   ========================================================================== */
+:root {
+  --alpha-void-72: rgba(7, 9, 13, 0.72);     /* 弹层遮罩（由 --c-void #07090d 派生） */
+  --alpha-cyan-6:  rgba(0, 229, 255, 0.06);
+  --alpha-cyan-8:  rgba(0, 229, 255, 0.08);
+  --alpha-cyan-10: rgba(0, 229, 255, 0.1);
+  --alpha-cyan-12: rgba(0, 229, 255, 0.12);
+  --alpha-cyan-15: rgba(0, 229, 255, 0.15);
+  --alpha-cyan-25: rgba(0, 229, 255, 0.25);
+  --alpha-cyan-2:  rgba(0, 229, 255, 0.2);
+  --alpha-cyan-3:  rgba(0, 229, 255, 0.3);
+  --alpha-cyan-45: rgba(0, 229, 255, 0.45);
+  --alpha-cyan-5:  rgba(0, 229, 255, 0.5);
+  --alpha-cyan-6d: rgba(0, 229, 255, 0.6);
+  --alpha-cyan-8d: rgba(0, 229, 255, 0.8);
+  --alpha-cyan-9d: rgba(0, 229, 255, 0.9);
+  --alpha-red-8:   rgba(255, 59, 92, 0.08);
+  --alpha-red-12:  rgba(255, 59, 92, 0.12);
+  --alpha-red-45:  rgba(255, 59, 92, 0.45);
+  --alpha-red-5:   rgba(255, 59, 92, 0.5);
+  --alpha-red-6:   rgba(255, 59, 92, 0.6);
+  --alpha-amber-1:  rgba(255, 179, 0, 0.1);
+  --alpha-amber-2:  rgba(255, 179, 0, 0.2);
+  --alpha-amber-25: rgba(255, 179, 0, 0.25);
+  --alpha-amber-5:  rgba(255, 179, 0, 0.5);
+  --alpha-amber-6:  rgba(255, 179, 0, 0.06);
+  --alpha-green-4: rgba(0, 255, 163, 0.4);
+  --alpha-green-7: rgba(0, 255, 163, 0.07);
+  --alpha-green-5: rgba(0, 255, 163, 0.5);
+  --c-cyan-soft: #9ff3ff;   /* 当前版本节点高亮描边（由 --c-cyan 提亮，非色板外新增色相） */
+}

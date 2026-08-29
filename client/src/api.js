@@ -1,0 +1,111 @@
+// NEXUS Forge 前端 API 封装：严格按 docs/api.md 契约对齐（端点/字段/响应逐字一致）
+// base 恒定 '/api'（dev 阶段由 vite proxy 转到 8787，生产由后端同源托管 dist）
+
+const BASE = '/api'
+const TIMEOUT_MS = 60000
+
+// 已知错误码 → 中英文友好文案（契约第 6 节；未知错误回退原文）
+const ERROR_TEXT = {
+  api_key_invalid: 'API Key 无效或未配置（api_key_invalid / invalid API key）—— 请到设置面板检查并保存正确的 API Key。',
+  rate_limited: '请求过于频繁，已触发限流（rate_limited / rate limited）—— 请稍候片刻后重试。',
+  llm_upstream_error: 'LLM 上游服务异常（llm_upstream_error / upstream error 502）—— 请确认 BaseURL 与网络后重试。',
+}
+
+/**
+ * 统一 fetch 封装
+ * @param {string} path   以 / 开头的接口路径（挂在 /api 下）
+ * @param {{method?:string, body?:object}} opts
+ * @returns {Promise<any>} 解析后的 JSON 响应
+ * @throws {Error} 网络错误与 HTTP 错误均抛带友好 message 的 Error
+ */
+async function request(path, { method = 'GET', body } = {}) {
+  let res
+  try {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+    try {
+      res = await fetch(BASE + path, {
+        method,
+        headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
+      })
+    } finally {
+      clearTimeout(timer)
+    }
+  } catch (e) {
+    const err = new Error(
+      '无法连接后端服务（' + BASE + path + '）。请确认后端已在 8787 端口启动，并检查网络后重试。'
+    )
+    err.kind = 'network'
+    err.cause = e
+    throw err
+  }
+
+  let data = null
+  try {
+    data = await res.json()
+  } catch (e) {
+    /* 空响应或非 JSON */
+  }
+
+  if (!res.ok) {
+    const code = data && data.error
+    const msg = code
+      ? ERROR_TEXT[code] || String(code)
+      : '请求失败（HTTP ' + res.status + '）。' + (res.status === 404 ? '目标资源不存在，可能已被删除。' : '')
+    const err = new Error(msg)
+    err.status = res.status
+    err.code = code
+    throw err
+  }
+  return data
+}
+
+/* ---------- 模型 CRUD（契约 §1） ---------- */
+const models = {
+  list: () => request('/models'),
+  create: (name, description = '') => request('/models', { method: 'POST', body: { name, description } }),
+  update: (id, patch) => request(`/models/${id}`, { method: 'PATCH', body: patch }),
+  remove: (id) => request(`/models/${id}`, { method: 'DELETE' }),
+  uploadThumbnail: (id, thumbnail) =>
+    request(`/models/${id}/thumbnail`, { method: 'POST', body: { thumbnail } }),
+  export: (id) => request(`/models/${id}/export`),
+}
+
+/* ---------- 版本与分支（契约 §2） ---------- */
+const versions = {
+  list: (modelId) => request(`/models/${modelId}/versions`),
+  get: (modelId, vid) => request(`/models/${modelId}/versions/${vid}`),
+  branch: (modelId, fromVersionId, label = '') =>
+    request(`/models/${modelId}/versions/branch`, { method: 'POST', body: { from_version_id: fromVersionId, label } }),
+  setCurrent: (modelId, versionId) =>
+    request(`/models/${modelId}/current-version`, { method: 'PATCH', body: { version_id: versionId } }),
+}
+
+/* ---------- 会话与消息（契约 §3） ---------- */
+const sessions = {
+  list: (modelId) => request(`/models/${modelId}/sessions`),
+  create: (modelId, title) => request('/sessions', { method: 'POST', body: { model_id: modelId, title } }),
+  update: (id, patch) => request(`/sessions/${id}`, { method: 'PATCH', body: patch }),
+  remove: (id) => request(`/sessions/${id}`, { method: 'DELETE' }),
+  chat: (sessionId, content) => request(`/sessions/${sessionId}/chat`, { method: 'POST', body: { content } }),
+  attachVersion: (sessionId, versionId) =>
+    request(`/sessions/${sessionId}/attach-version`, { method: 'POST', body: { version_id: versionId } }),
+}
+
+const messages = {
+  list: (sessionId) => request(`/sessions/${sessionId}/messages`),
+}
+
+/* ---------- 设置（契约 §5） ---------- */
+const settings = {
+  get: () => request('/settings'),
+  update: (patch) => request('/settings', { method: 'PATCH', body: patch }),
+  test: () => request('/settings/test', { method: 'POST' }),
+}
+
+// 任务规格要求导出 api.models / sessions / messages / settings / versions
+export const api = { models, sessions, messages, settings, versions }
+
+export default api
