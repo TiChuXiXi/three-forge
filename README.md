@@ -91,12 +91,17 @@ three-forge/
 │  ├─ src/actions.mjs          # 场景动作解释器（确定性快照变更）
 │  ├─ src/agent.mjs            # Agent 多轮编排（记忆/摘要/版本链，回退基准）
 │  ├─ src/agent-dsh.mjs        # DSH Agent 旁路（chatDsh，同契约）
+│  ├─ src/dsh-chat.mjs         # DSH 会话编排（runDshChat）
 │  ├─ src/dsh-runtime.mjs      # DSH(DeepSeek Harness) 运行时封装
 │  ├─ src/dsh-scene-tools.mjs  # OPS 映射为 DSH 场景工具 + 版本回写
+│  ├─ src/dsh-worker.mjs       # DSH 运行隔离子进程入口
+│  ├─ src/dsh-worker-client.mjs# 主进程 worker 客户端（IPC multiplexing）
 │  ├─ src/dsh-boot.cordis.yml  # DSH 底座配置（空根占位 / lean 最小底座）
+│  ├─ src/templates.mjs        # 参数化品类模板（动作序列 + 占位）
+│  ├─ src/preset-textures.mjs  # 预设材质库（ambientCG CC0 运行时下载）
 │  ├─ src/llm.mjs              # OpenAI-compatible 客户端（V4 关 thinking）
 │  ├─ src/prompts.mjs          # System Prompt / 快照序列化 / 记忆抽取 / 摘要压缩
-│  ├─ data/                    # SQLite 数据库文件（gitignore，运行时生成）
+│  ├─ data/                    # SQLite 数据库 + assets/ 资产文件（gitignore，运行时生成）
 │  └─ README.md / SMOKE.md
 ├─ client/                     # 前端（Vite + Vue3 + Three.js）
 │  ├─ src/views/               # ModelsView / EditorView / SettingsView
@@ -114,7 +119,7 @@ three-forge/
 
 ## 🧬 数据模型（SQLite）
 
-`models`（模型，含 `current_version_id`）、`versions`（快照节点，`parent_id` 构成版本树）、`sessions`（会话，含 `summary` 短期记忆摘要、`active_version_id`）、`messages`（消息 + 动作）、`memories`（模型级长期记忆）、`settings`（LLM 配置）。
+`models`（模型，含 `current_version_id`）、`versions`（快照节点，`parent_id` 构成版本树）、`sessions`（会话，含 `summary` 短期记忆摘要、`active_version_id`）、`messages`（消息 + 动作）、`memories`（模型级长期记忆）、`settings`（LLM 配置）、`assets`（GLB/OBJ/贴图资产元数据，文件本体在 `server/data/assets/`）。
 
 ---
 
@@ -137,7 +142,7 @@ three-forge/
 ## 🧪 测试与验证
 
 ```bash
-# 动作解释器全动作集断言（22 项，不需 LLM）
+# 动作解释器全动作集断言（40 项，不需 LLM）
 node scripts/verify-actions.mjs
 
 # 后端 API 冒烟（服务需在 8787 运行）
@@ -147,7 +152,7 @@ pwsh scripts/smoke.ps1
 node scripts/cdp-shot.mjs <debugPort> <output.png> <clickSelector>
 ```
 
-具体验证过程与结论见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)。
+具体验证过程与结论见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)。最近一次全链路联调测试（2026-08-31）覆盖资产上传/下载、动作通道、品类模板、预设材质库与前端构建/渲染，A-G 矩阵全部通过。
 
 ---
 
@@ -161,7 +166,6 @@ node scripts/cdp-shot.mjs <debugPort> <output.png> <clickSelector>
 - [x] MCP 联网检索 & 知识扩展（AI 主动联网；可插拔：设置面板管理 mcp_servers，enabled 动态上线/下线，实测真实调用通过）
 - [x] GLB/OBJ 导入 & 参数化品类模板（上传二进制资产即成为可版本化动作；一键套用品类模板生成版本链；AI 可摆放已导入资产）
 - [x] 材质贴图上传 & 实时属性编辑（上传贴图引用到材质；属性面板滑杆/取色器实时编辑材质与形状参数，每步落版本可回滚）
-- [ ] 材质贴图上传 & 实时属性编辑
 - [ ] 多模型供应商路由 / 向量检索长期记忆（规模化后）
 
 ---

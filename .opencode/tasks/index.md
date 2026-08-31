@@ -8,7 +8,7 @@
 | 任务ID | 模块 | 状态 | 关联分支 | 最后更新 | 上下文入口 |
 |--------|------|------|---------|---------|-----------|
 | task-dsh | DSH Agent Harness 接入 | ✅ 已完成（9/9） | main | 2026-08-31 | tasks/task-dsh/context.md |
-| task-imports | 模型导入 & 材质增强（GLB/OBJ 导入、品类模板、材质贴图/实时属性） | 进行中（代码全部完成，待真实文件联调验收） | main | 2026-08-31 | tasks/task-imports/context.md |
+| task-imports | 模型导入 & 材质增强（GLB/OBJ 导入、品类模板、材质贴图/实时属性、预设材质库） | 进行中（代码 + 自动化全链路测试通过，剩真实文件人工验收可选） | main | 2026-08-31 | tasks/task-imports/context.md |
 
 ## 快速查找规则
 

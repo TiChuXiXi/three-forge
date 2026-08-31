@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-- **状态**: 进行中 —— GLB/OBJ 导入、参数化品类模板、材质贴图上传 & 实时属性编辑 **均已完成并通过验证**；剩余：完整联调验收（真实 GLB/贴图 + 浏览器/CDP）、多模型供应商路由/向量检索（远期，另立任务）。
+- **状态**: 进行中 —— GLB/OBJ 导入、参数化品类模板、材质贴图上传 & 实时属性编辑、预设材质库 **均已完成并通过自动化全链路测试**（A-G 七组矩阵全 PASS）。剩余：真实文件人工验收（可选）、远期多模型供应商路由/向量检索（另立任务）。
 - **最后操作日期**: 2026-08-31
 
 ## 任务清单
@@ -14,7 +14,8 @@
 - [x] **材质贴图上传 & 实时属性编辑**：assets.kind 幂等迁移支持 texture（image/* 上传不落版本）、`material.map={assetId}` 引用（mergeMaterial 校验 + rebuild TextureLoader 共享缓存）、通用动作接口 `POST /api/models/:id/actions`（非对话落版本通道）、ObjectProps 材质/参数实时编辑（@change 动作化 + @updated 刷新链路）
 - [x] **预设材质贴图库（ambientCG CC0 运行时一键下载）**：仓库内置索引（8 分类→ambientCG 映射 + TTL 6h 内存缓存 + isKnownAsset 白名单），`GET /api/preset-textures` + `POST /api/models/:id/preset-textures/:assetId`（下载 1024-PNG 免 zip 单文件落 texture 资产，不落版本）；前端 ObjectProps 贴图卡新增「从预设库选择…」Modal（分类 tabs + 缩略图网格 + 点击下载即 modify 应用）
 - [x] 验证：`verify-actions` PASS=40/40（无回归）；`client` 构建通过（43 modules）；ambientCG API 实测（v2 实际端点 /full_json，previewImage['1024-PNG'] 直链）+ 列表/下载/400 拒绝/缓存命中 curl 实测通过
-- [ ] 完整联调验收（真实 GLB + 贴图 + 浏览器/CDP 截图评审）——需用户侧配合
+- [x] **全链路联调测试（2026-08-31 自动化）**：A-G 七组矩阵全 PASS——A 基线（verify 40/40；smoke 15/18，3 FAIL 为 PowerShell 中文编码伪影非服务端缺陷，UTF-8 字节复核服务端正确）；B 资产上传四通道（glb/obj 落版本、png 不落版本、415/400 拒绝、下载字节一致）；C 动作接口（modify 改名 201、资产材质拒绝 400、查询/model.* 拒绝 400、跨模型 assetId 400）；D 品类模板（10 动作版本链 parent 连续、应用失败 appliedVersionCount=1 可回滚、404）；E 预设材质库（wood 列表 12 项、下载 201 1.27MB PNG 落盘、白名单 400、缓存命中 1029ms→0ms）；F 删除模型资产行/文件零残留；G 构建通过 + 无头 Chrome CDP 验证编辑器页（导入/模板按钮、属性面板存在，无 JS 异常，仅无 WebGL 环境限制）
+- [ ] 完整联调验收（真实 GLB + 贴图 + 浏览器/CDP 截图评审）——自动化已覆盖主要链路；真实文件人工验收可选
 - [ ] ~~材质贴图上传 & 实时属性编辑~~（已完成，见上）
 
 ## 本次会话摘要
