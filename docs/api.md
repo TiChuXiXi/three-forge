@@ -31,13 +31,13 @@ model 对象：`{id,name,description,thumbnail,current_version_id,created_at,upd
 
 | 方法 | 路径 | 请求体 | 响应 |
 |---|---|---|---|
-| POST | /api/models/:id/assets | 原始二进制 body（Content-Type: `model/gltf-binary`/`application/octet-stream`→glb；`text/plain`→obj；`image/png`/`image/jpeg`/`image/webp`→texture；其余 415；`?name=` 可指定资产名） | GLB/OBJ：`201 {asset, version}`（上传即落版本，导入即动作）；texture：`201 {asset}`（贴图非场景物体，**不自动落版本**，由调用方经 `/actions` 应用）。asset 含 id/model_id/kind/name/ext/mime/size |
+| POST | /api/models/:id/assets | 原始二进制 body（Content-Type: `model/gltf-binary`/`application/octet-stream`→glb；`text/plain`→obj；`image/png`/`image/jpeg`/`image/webp`→texture；其余 415；`?name=` 可指定资产名；`?sessionId=` 可选，GLB/OBJ 落版本时同步推进该会话 active_version_id） | GLB/OBJ：`201 {asset, version}`（上传即落版本，导入即动作；带合法 `sessionId` 时该会话 active_version_id 同步推进）；texture：`201 {asset}`（贴图非场景物体，**不自动落版本**，由调用方经 `/actions` 应用）。asset 含 id/model_id/kind/name/ext/mime/size |
 | GET | /api/assets/:id | — | 资产字节流（glb→`model/gltf-binary`，obj→`text/plain`，texture→`asset.mime`（缺省 image/*）），`Cache-Control: private, max-age=3600` |
 | GET | /api/templates | — | `[{id,name,description,paramsSchema}]`（不含 actions 数组） |
-| POST | /api/models/:id/templates/:templateId/apply | `{overrides?}`（对象，值为字符串/数字/数组，占位替换用 `String(value)`） | `{finalVersionId, versions:[...]}`；参数缺失/动作失败返回 400（失败时已落版本保留在 DAG，可回滚） |
+| POST | /api/models/:id/templates/:templateId/apply | `{overrides?, sessionId?}`（overrides 对象，值为字符串/数字/数组，占位替换用 `String(value)`；sessionId 可选，逐次落版本时同步推进该会话 active_version_id，缺失/非法即忽略） | `{finalVersionId, versions:[...]}`；参数缺失/动作失败返回 400（失败时已落版本保留在 DAG，可回滚） |
 
-- 上传逻辑：校验模型存在(404)、body 非空(400)、Content-Type 可推断(415)；写入 `server/data/assets/<shortId('a_')>.<ext>`；`db.createAsset`；随后读当前快照 `apply(scene.import_asset)`，成功则 `db.advanceVersion(modelId, null, ...)`，失败则回滚已写文件+已插行并返回 400。
-- 模板应用：`paramsSchema` 每键带 `type: number|string|hex`；动作 params 中 `{{key}}` 取 `overrides[key]` 或 `paramsSchema[key].default`，缺失返回 `缺少模板参数 xxx`；type=number 用 `Number()`，hex/string 原样。逐条 `apply(snapshotCopy, action)`，**失败即中止**，返回 `{message, appliedVersionCount, errorAction}`。
+- 上传逻辑：校验模型存在(404)、body 非空(400)、Content-Type 可推断(415)；写入 `server/data/assets/<shortId('a_')>.<ext>`；`db.createAsset`；随后读当前快照 `apply(scene.import_asset)`，成功则 `db.advanceVersion(modelId, sessionId, ...)`，失败则回滚已写文件+已插行并返回 400。`sessionId` 从 query 取（`?sessionId=xxx`），仅 GLB/OBJ 落版本时生效（texture 不落版本无会话更新）；缺失/不存在/不属于该模型时静默忽略（等同 sessionId=null）。
+- 模板应用：`paramsSchema` 每键带 `type: number|string|hex`；动作 params 中 `{{key}}` 取 `overrides[key]` 或 `paramsSchema[key].default`，缺失返回 `缺少模板参数 xxx`；type=number 用 `Number()`，hex/string 原样。逐条 `apply(snapshotCopy, action)`，**失败即中止**，返回 `{message, appliedVersionCount, errorAction}`；每次 `advanceVersion` 都传可选 `sessionId`（body 内，缺失/非法即忽略）。
 
 ## 2.1b 预设材质贴图库（内置索引 + 运行时按需下载）
 
@@ -59,12 +59,12 @@ model 对象：`{id,name,description,thumbnail,current_version_id,created_at,upd
 
 | 方法 | 路径 | 请求体 | 响应 |
 |---|---|---|---|
-| POST | /api/models/:id/actions | `{action:{op, params, message?}}` | `201 {version}`；失败 `400 {message}` |
+| POST | /api/models/:id/actions | `{action:{op, params, message?}, sessionId?}`（sessionId 可选，落版本时同步推进该会话 active_version_id，缺失/非法即忽略） | `201 {version}`；失败 `400 {message}` |
 
-- 用途：前端「实时属性编辑」的确定性落版本通道（非对话路径，sessionId=null，同资产上传一致）。
+- 用途：前端「实时属性编辑」的确定性落版本通道（非对话路径，默认 sessionId=null，同资产上传一致）；调用方可选传 `sessionId` 同步推进会话 active_version_id（缺失/不存在/不属于该模型时静默忽略）。
 - 校验模型存在(404)；`action` 结构（op/params/message）交由 `apply` 自身校验。
 - **仅允许变更类动作**：`apply` 后 `meta.kind === 'change'` 才落版本（拒绝查询/纯文本/终态动作）；`model.*` 一律拒绝（db 写入不走该通道）；`scene.import_asset` 允许但需经 `db.getAsset` 校验 assetId 归属该模型（与上传/DSH 工具一致）。
-- 成功：`db.advanceVersion(modelId, null, {parentId: model.current_version_id, snapshot, action, label})` → `201 {version}`；失败：`400 {message: r.message}`。
+- 成功：`db.advanceVersion(modelId, sessionId, {parentId: model.current_version_id, snapshot, action, label})` → `201 {version}`；失败：`400 {message: r.message}`。
 
 ## 3. 会话与消息
 

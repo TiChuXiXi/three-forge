@@ -20,6 +20,12 @@
 
 ## 本次会话摘要
 
+### 2026-08-31（二）：质量收尾 + URL 路由化（task-imports 收尾批次）
+- 后端三项收尾：① `actions.mjs` obj.modify 材质「真·部分更新」（base 改为 `{...DEFAULT_MATERIAL, ...(node.material||{})}`，不重置未带字段）；② 会话版本指针——上传/模板 apply//actions 三接口可选接收 `sessionId`（`resolveSessionId` 校验归属，合法则同步推进该会话 active_version_id，非法静默忽略）；③ `smoke.ps1` JPost/JPatch 改 UTF-8 字节 body（中文断言不再变 `?`）。
+- 前端路由化：新增 `client/src/router.js` 轻量 hash 路由（零依赖）——`#/` 模型库 / `#/model/:id` 编辑器（模型唯一 id）/ `#/settings` 设置；`App.vue` 成为路由协调者（`handleRoute` + `openModel` 从 ModelsView 迁移，`api.models.get` 支持刷新直达，无效 id 404 → 回列表）；`ModelsView` 卡片/新建改 `navigate('#/model/'+id)`；上传/模板/5 处实时编辑联动传 `store.currentSession?.id`（会话指针前端侧）。
+- 验证：verify **43/43**（+3 材质断言）；smoke **18/18**（原 15/18 编码修复）；build **44 modules**；CDP 实测 `#/model/<id>` 直达渲染编辑器、无效 id 重定向回列表；会话指针 7 项实测（合法推进/缺失与跨模型静默忽略）。
+- 修改文件：后端 `actions.mjs`/`index.mjs`；脚本 `verify-actions.mjs`/`smoke.ps1`；前端 `router.js`(新)/`App.vue`/`ModelsView.vue`/`EditorView.vue`/`ObjectProps.vue`/`api.js`；文档 `api.md`。
+
 ### 2026-08-31：材质贴图上传 & 实时属性编辑（完成）
 - 后端（3 文件）：`db.mjs`（assets.kind 加 texture + `migrateAssetsKind()` 幂等迁移）、`actions.mjs`（DEFAULT_MATERIAL.map:null + mergeMaterial map 分支）、`index.mjs`（image/* 上传推断 texture 不落版本、texture 下载用 asset.mime、新增 `POST /api/models/:id/actions` 通用动作通道——仅 change 类落版本、model.* 拒绝、import_asset 校验归属）。
 - 前端（4 文件）：`api.js`（actions.execute）、`rebuild.js`（textureCache + whenTextureReady + makeMaterial map 同步/异步回填 + dispose 跳过共享贴图）、`ObjectProps.vue`（材质实时编辑 color/emissive/roughness/metalness/emissiveIntensity/opacity/wireframe + 贴图上传/移除 + kind 参数数值编辑，@change 构造 obj.modify + emit('updated')）、`EditorView.vue`（监听 @updated → refreshVersionsAndSnapshot）。
