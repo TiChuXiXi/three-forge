@@ -2,30 +2,32 @@
 
 ## 当前状态
 
-- **状态**: 进行中 —— GLB/OBJ 导入 & 参数化品类模板 **代码已完成并通过验证**（后端全链路 + 前端接入）；待最终验收/提交。材质贴图上传 & 实时属性编辑未开始。
+- **状态**: 进行中 —— GLB/OBJ 导入、参数化品类模板、材质贴图上传 & 实时属性编辑 **均已完成并通过验证**；剩余：完整联调验收（真实 GLB/贴图 + 浏览器/CDP）、多模型供应商路由/向量检索（远期，另立任务）。
 - **最后操作日期**: 2026-08-31
 
 ## 任务清单
 
-- [x] explorer 调研：GLB/OBJ 二进制与快照 JSON 范式承载方案（资源表 vs 引用 vs 模板 replay）+ three.js 加载 API 现状
-- [x] 设计评审：产出 ADR 级决策写入 context.md（方案A 文件承载 + 独立动作 scene.import_asset + 模板动作序列）
+- [x] explorer 调研：GLB/OBJ 二进制与快照 JSON 范式承载方案 + three.js 加载 API 现状
+- [x] 设计评审：ADR 级决策（方案A 文件承载 + 独立动作 scene.import_asset + 模板动作序列）
 - [x] 后端：`assets` 表 + `scene.import_asset` 动作 + 上传/下载/模板接口 + prompts 裁剪 + dsh-tools 工具 + verify 断言（含删除模型清文件修复）
-- [x] 前端：导入/模板入口（EditorView）+ `api.js` 封装 + `rebuild.js` GLTF/OBJLoader 异步占位加载 + ObjectProps 兼容
-- [x] 验证：`verify-actions` PASS=34/34；`client` 生产构建通过（43 modules，1.33s）；上传/模板/下载/删除清理 curl 实测通过
-- [ ] 完整联调验收（真实 GLB 文件 + 浏览器/CDP 截图评审）——需用户侧配合（提供真实 GLB 或接受假文件验证）
-- [ ] 材质贴图上传 & 实时属性编辑（下一个子任务，未开始）
+- [x] 前端：导入/模板入口 + `rebuild.js` GLTF/OBJLoader 异步占位加载 + ObjectProps 兼容
+- [x] **材质贴图上传 & 实时属性编辑**：assets.kind 幂等迁移支持 texture（image/* 上传不落版本）、`material.map={assetId}` 引用（mergeMaterial 校验 + rebuild TextureLoader 共享缓存）、通用动作接口 `POST /api/models/:id/actions`（非对话落版本通道）、ObjectProps 材质/参数实时编辑（@change 动作化 + @updated 刷新链路）
+- [x] 验证：`verify-actions` PASS=40/40；`client` 构建通过（43 modules）；上传 png/texture、/actions modify、map 应用、拒绝路径 curl 实测通过
+- [ ] 完整联调验收（真实 GLB + 贴图文件 + 浏览器/CDP 截图评审）——需用户侧配合
+- [ ] ~~材质贴图上传 & 实时属性编辑~~（已完成，见上）
 
 ## 本次会话摘要
 
-### 2026-08-31：GLB/OBJ 导入 & 参数化品类模板（后端+前端完成）
-- 后端（8 文件）：`db.mjs`（assets 表 + ASSETS_DIR + DAO + advanceVersion sessionId 可空化）、`actions.mjs`（OPS 加 scene.import_asset + obj.modify 对资产节点材质拒绝）、`prompts.mjs`（ACTION_TABLE + snapshotToText 递归序列化对 glb/obj 输出描述符）、`dsh-scene-tools.mjs`（scene_import_asset 工具 schema + execute 前置归属校验）、`index.mjs`（上传 express.raw 50mb/下载/模板列表/模板 apply 4 路由 + 模型删除清理资产文件）、`templates.mjs`（新，3 品类模板）、`verify-actions.mjs`（+14 断言）、`docs/api.md`。
-- 前端（4 文件）：`api.js`（assets.upload/url + templates.list/apply + request 错误体增强）、`rebuild.js`（GLTFLoader/OBJLoader + assetCache + 占位组异步替换 + cloneAssetRoot + disposeTree 栈式跳过共享产物）、`EditorView.vue`（导入+模板入口 + refreshVersionsAndSnapshot）、`ObjectProps.vue`（isAsset 守卫）。
-- 验证：verify 34/34；curl 上传 201/模板 apply 200（10 版本链）/apply 失败 400（appliedVersionCount=1）/下载 200/删除模型无残留文件；前端构建 43 modules 通过。
+### 2026-08-31：材质贴图上传 & 实时属性编辑（完成）
+- 后端（3 文件）：`db.mjs`（assets.kind 加 texture + `migrateAssetsKind()` 幂等迁移）、`actions.mjs`（DEFAULT_MATERIAL.map:null + mergeMaterial map 分支）、`index.mjs`（image/* 上传推断 texture 不落版本、texture 下载用 asset.mime、新增 `POST /api/models/:id/actions` 通用动作通道——仅 change 类落版本、model.* 拒绝、import_asset 校验归属）。
+- 前端（4 文件）：`api.js`（actions.execute）、`rebuild.js`（textureCache + whenTextureReady + makeMaterial map 同步/异步回填 + dispose 跳过共享贴图）、`ObjectProps.vue`（材质实时编辑 color/emissive/roughness/metalness/emissiveIntensity/opacity/wireframe + 贴图上传/移除 + kind 参数数值编辑，@change 构造 obj.modify + emit('updated')）、`EditorView.vue`（监听 @updated → refreshVersionsAndSnapshot）。
+- 验证：verify 40/40；构建 43 modules；curl：png 上传 201 kind=texture、/actions modify/map 201、message/model.create 400、迁移幂等（重启两次）、跨模型 assetId 拒绝。
 - 遗留/待决策：
-  1. 上传/模板应用不更新会话 `active_version_id`（模型 current_version_id 已推进；后续对话起点版本语义待决策）；
-  2. 资产缓存跨模型不清洗，大量导入时内存增长（后续可加 LRU）；
-  3. 未做真实 GLB + 浏览器/CDP 验收。
+  1. `obj.modify` 材质以 DEFAULT_MATERIAL 为基浅合并，未带字段会被重置（既有行为；前端已用全量材质规避；后续可改 mergeMaterial 基为 node.material 实现真·部分更新）；
+  2. 经 /actions 的 scene.import_asset 只校验归属不校验 kind（无实际影响）；
+  3. 自测在开发库遗留测试模型 m_8d188add9570 + 2 texture 资产（开发数据）；
+  4. 真实 GLB/贴图 + 浏览器验收未做。
 
 ## 后续建议
-- 下一步：材质贴图上传 & 实时属性编辑（same 资产承载方案可复用）。
-- 真实 GLB 验收：用户提供任意 .glb 文件（或网站下载测试模型）后跑一次浏览器流程即可闭环。
+- task-imports 代码层面完成；下一步：真实文件联调验收（用户提供 .glb/.png 或接受测试文件跑浏览器流程）→ 收尾提交后任务可转「已完成验收待办」。
+- Roadmap 剩余远期项：多模型供应商路由 / 向量检索长期记忆（规模化后），届时另立任务。
