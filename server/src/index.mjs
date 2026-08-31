@@ -49,6 +49,18 @@ function biz(message, status = 400, code = null) {
   return new AgentError(message, status, code)
 }
 
+/**
+ * 解析可选 sessionId：非空字符串、且对应会话存在、且该会话属于当前模型时返回原值；
+ * 缺失/不存在/不属于该模型一律返回 null（静默忽略，保持 sessionId=null 行为，不报错）。
+ * 用于非对话操作（资产上传 / 模板应用 / 通用动作）同步推进会话 active_version_id。
+ */
+function resolveSessionId(modelId, raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return null
+  const session = db.getSession(raw)
+  if (!session || session.model_id !== modelId) return null
+  return raw
+}
+
 // ============================================================
 // DSH worker 生命周期 + 会话 JSONL 清理
 // ============================================================
@@ -288,7 +300,7 @@ app.post('/api/models/:id/assets', express.raw({ type: () => true, limit: '50mb'
     db.deleteAsset(assetId)
     throw biz(`导入资产失败：${r.message}`, 400)
   }
-  const version = db.advanceVersion(model.id, null, {
+  const version = db.advanceVersion(model.id, resolveSessionId(model.id, req.query.sessionId), {
     parentId: model.current_version_id,
     snapshot: r.snapshot,
     action: { op: 'scene.import_asset', params: { assetId, kind, name }, result: { ok: true, touchedId: r.touchedId } },
@@ -325,6 +337,8 @@ app.post('/api/models/:id/templates/:templateId/apply', (req, res) => {
   const template = TEMPLATES.find((t) => t.id === req.params.templateId)
   if (!template) throw biz('模板不存在', 404)
   const overrides = (req.body && req.body.overrides && typeof req.body.overrides === 'object' && !Array.isArray(req.body.overrides)) ? req.body.overrides : {}
+  // 可选会话指针：同步推进该会话 active_version_id（缺失/非法即忽略）
+  const sessionId = resolveSessionId(model.id, req.body && req.body.sessionId)
 
   let currentSnapshot = db.getVersion(model.id, model.current_version_id).snapshot
   let lastVersionId = model.current_version_id
@@ -344,7 +358,7 @@ app.post('/api/models/:id/templates/:templateId/apply', (req, res) => {
         errorAction: action,
       })
     }
-    const nv = db.advanceVersion(model.id, null, { parentId: lastVersionId, snapshot: r.snapshot, action: filled, label: action.message })
+    const nv = db.advanceVersion(model.id, sessionId, { parentId: lastVersionId, snapshot: r.snapshot, action: filled, label: action.message })
     versions.push(nv.id)
     currentSnapshot = r.snapshot
     lastVersionId = nv.id
@@ -419,6 +433,8 @@ app.post('/api/models/:id/actions', (req, res) => {
   if (!action || typeof action !== 'object' || Array.isArray(action)) {
     return res.status(400).json({ message: 'action 必须是对象 {op, params, message?}，body 形如 {action:{...}}' })
   }
+  // 可选会话指针：同步推进该会话 active_version_id（缺失/非法即忽略）
+  const sessionId = resolveSessionId(model.id, req.body && req.body.sessionId)
   const op = action.op
   // 模型动作走对话/REST 接口，db 写入不经过该通用通道
   if (typeof op === 'string' && op.startsWith('model.')) {
@@ -451,7 +467,7 @@ app.post('/api/models/:id/actions', (req, res) => {
     (typeof action.message === 'string' && action.message.trim() !== '')
       ? action.message
       : (r.label || '实时编辑')
-  const version = db.advanceVersion(model.id, null, {
+  const version = db.advanceVersion(model.id, sessionId, {
     parentId: model.current_version_id,
     snapshot: r.snapshot,
     action: { op, params: action.params, result: { ok: true, touchedId: r.touchedId } },

@@ -156,6 +156,33 @@ const mapBoxId = ms.objects[0].id
 r = mstep({ op: 'obj.modify', params: { id: mapBoxId, material: { map: { assetId: 'a_3' } } }, message: 'x' })
 ok('obj.modify material.map 部分更新生效', r.ok && ms.objects.find((o) => o.id === mapBoxId).material.map && ms.objects.find((o) => o.id === mapBoxId).material.map.assetId === 'a_3')
 
+// ============================================================
+// 材质「真·部分更新」（obj.modify 不再重置未带字段）
+// ============================================================
+let ps = JSON.parse(JSON.stringify(ROOT_SNAPSHOT))
+const pstep = (action) => { const rr = apply(ps, action); if (rr.ok) ps = rr.snapshot; return rr }
+
+// a) obj.add material 带 {color, roughness} → obj.modify 只改 color → roughness 保留（不重置默认 0.6）
+r = pstep({ op: 'obj.add', params: { kind: 'box', name: 'p1', material: { color: '#112233', roughness: 0.8 } }, message: 'x' })
+const pId = ps.objects[0].id
+r = pstep({ op: 'obj.modify', params: { id: pId, material: { color: '#ff0000' } }, message: 'x' })
+ok('obj.modify 部分更新不重置未带字段(roughness 保留 0.8)', r.ok && ps.objects.find((o) => o.id === pId).material.color === '#ff0000' && ps.objects.find((o) => o.id === pId).material.roughness === 0.8)
+
+// b) 同节点再 modify map → roughness 仍 0.8（map 与既有字段共存）
+r = pstep({ op: 'obj.modify', params: { id: pId, material: { map: { assetId: 'a_x' } } }, message: 'x' })
+ok('obj.modify 设置 map 不重置 roughness(map 与既有字段共存)', r.ok && ps.objects.find((o) => o.id === pId).material.map && ps.objects.find((o) => o.id === pId).material.map.assetId === 'a_x' && ps.objects.find((o) => o.id === pId).material.roughness === 0.8)
+
+// c) 旧库兼容：节点 material 无 map 键时 modify 传 {material:{map:null}} 不报「未知字段」（base 合并兜底生效）
+let ps2 = JSON.parse(JSON.stringify(ROOT_SNAPSHOT))
+ps2.objects.push({
+  id: 'o1', type: 'object', kind: 'box', name: '旧物体',
+  params: { width: 1, height: 1, depth: 1, widthSegments: 1, heightSegments: 1, depthSegments: 1 },
+  material: { color: '#333333', metalness: 0.3, roughness: 0.5, emissive: '#000000', emissiveIntensity: 0, opacity: 1, transparent: false, wireframe: false }, // 刻意省略 map 键（旧库）
+  transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], visible: true },
+})
+r = apply(ps2, { op: 'obj.modify', params: { id: 'o1', material: { map: null } }, message: 'x' })
+ok('obj.modify 旧节点无 map 键传 map:null 不报未知字段', r.ok && r.snapshot.objects.find((o) => o.id === 'o1').material.map === null && r.snapshot.objects.find((o) => o.id === 'o1').material.roughness === 0.5)
+
 console.log('\n结果: PASS=' + pass + ' FAIL=' + fail)
 if (fail) process.exit(1)
 else console.log('✔ 动作解释器全部断言通过')

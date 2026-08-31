@@ -9,9 +9,9 @@ function Check($name, $cond, $extra = "") {
   if ($cond) { $script:pass++; Write-Host "  PASS  $name" -ForegroundColor Green }
   else { $script:fail++; Write-Host "  FAIL  $name  $extra" -ForegroundColor Red }
 }
-function JPost($path, $body) { Invoke-RestMethod -Uri "$api$path" -Method Post -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 20) }
+function JPost($path, $body) { $json = ($body | ConvertTo-Json -Depth 20); Invoke-RestMethod -Uri "$api$path" -Method Post -ContentType "application/json; charset=utf-8" -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) }
 function JGet($path) { Invoke-RestMethod -Uri "$api$path" -Method Get }
-function JPatch($path, $body) { Invoke-RestMethod -Uri "$api$path" -Method Patch -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 20) }
+function JPatch($path, $body) { $json = ($body | ConvertTo-Json -Depth 20); Invoke-RestMethod -Uri "$api$path" -Method Patch -ContentType "application/json; charset=utf-8" -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) }
 
 Write-Host "== 1. 模型 CRUD =="
 $m = JPost "/models" @{ name = "冒烟测试模型"; description = "smoke" }

@@ -1,23 +1,98 @@
 <!--
   NEXUS Forge 应用外壳：顶部命令条（logo + 产品名 + 设置入口 + LLM 未配置角标）、扫描线、
-  视图切换（models/editor/settings，响应式状态而非 vue-router）、全局轻提示
+  路由协调（轻量 hash 路由：#/ 模型库 / #/model/:id 编辑器 / #/settings 设置）+ 全局轻提示
 -->
 <script setup>
-import { computed, onMounted } from 'vue'
-import { store, notify } from './stores'
+import { computed, onMounted, ref } from 'vue'
+import { store, notify, syncVersionNo } from './stores'
 import { api } from './api'
+import { parse, navigate, onHashChange } from './router'
 import Icon from './components/Icon.vue'
 import ModelsView from './views/ModelsView.vue'
 import EditorView from './views/EditorView.vue'
 import SettingsView from './views/SettingsView.vue'
 
 const llmBadge = computed(() => store.llmConfigured === false)
+// 模型初始化防连点（openModel 处理期间拒绝重复触发）
+const busy = ref(false)
 
-function goSettings() {
-  store.view = 'settings'
-}
+/* ---------- 顶部导航：统一走 hash 路由 ---------- */
 function goModels() {
-  store.view = 'models'
+  navigate('#/')
+}
+function goSettings() {
+  navigate('#/settings')
+}
+
+/* ---------- 路由协调：按 parse 结果切换 store.view / 进入编辑器 ---------- */
+async function handleRoute() {
+  const r = parse(location.hash)
+  if (r.name === 'editor') {
+    await openModel(r.modelId)
+  } else if (r.name === 'settings') {
+    store.view = 'settings'
+  } else {
+    store.view = 'models'
+  }
+}
+
+/**
+ * 打开模型编辑器（单一初始化入口，等价原 ModelsView.openEditor）
+ * @param {string} id 模型唯一 id（来自 #/model/:id）
+ * 校验模型存在 → 拉版本/会话 → 初始化 store → 无会话自动创建 → 载入消息与目标快照 → 切 editor 视图。
+ * 模型不存在/加载失败：提示并回到模型库。
+ */
+async function openModel(id) {
+  if (!id) {
+    navigate('#/')
+    return
+  }
+  if (busy.value) return
+  busy.value = true
+  store.loading = true
+  try {
+    const m = await api.models.get(id) // 模型不存在 → 后端 404 → 抛错走 catch
+    const [versions, sessions] = await Promise.all([
+      api.versions.list(m.id),
+      api.sessions.list(m.id),
+    ])
+    store.currentModel = m
+    store.versionList = versions
+    syncVersionNo()
+    store.sessions = sessions
+    store.graphOpen = true
+    store.selectedObjectId = null
+    store.messages = []
+    store.sceneSnapshot = null
+    store.snapshotVersionId = null
+
+    // 会话：优先最近会话，无则自动新建
+    let session = sessions[0] || null
+    if (!session) {
+      session = await api.sessions.create(m.id)
+      store.sessions = await api.sessions.list(m.id)
+    }
+    store.currentSession = session
+
+    // 加载会话消息与对应版本快照
+    const msgs = await api.messages.list(session.id)
+    store.messages = msgs
+    const vid = session.active_version_id || m.current_version_id
+    if (vid) {
+      const v = await api.versions.get(m.id, vid)
+      store.sceneSnapshot = v.snapshot
+      store.snapshotVersionId = vid
+      store.activeVersionId = vid
+    }
+
+    store.view = 'editor'
+  } catch (e) {
+    notify('error', e.status === 404 ? '模型不存在' : e.message)
+    navigate('#/')
+  } finally {
+    busy.value = false
+    store.loading = false
+  }
 }
 
 async function loadSettings() {
@@ -31,7 +106,10 @@ async function loadSettings() {
   }
 }
 
-onMounted(loadSettings)
+onMounted(() => {
+  loadSettings()
+  onHashChange(handleRoute) // 注册路由监听，并立即处理一次初始 hash
+})
 </script>
 
 <template>

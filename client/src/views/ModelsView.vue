@@ -6,8 +6,9 @@
 -->
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { store, notify, syncVersionNo } from '../stores'
+import { store, notify } from '../stores'
 import { api } from '../api'
+import { navigate } from '../router'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
 
@@ -77,7 +78,8 @@ async function doCreate() {
     const m = await api.models.create(name)
     notify('success', '模型「' + m.name + '」已创建，根版本已就绪')
     await reload()
-    await openModel(m.id)
+    // 进入新模型编辑器（路由统一由 App 处理初始化）
+    navigate('#/model/' + m.id)
   } catch (e) {
     notify('error', e.message)
   } finally {
@@ -120,54 +122,9 @@ async function doDelete() {
   }
 }
 
-/* ---------- 进入编辑器 ---------- */
-async function openModel(id) {
-  if (busy.value) return
-  const m = store.models.find((x) => x.id === id)
-  if (!m) return
-  busy.value = true
-  store.loading = true
-  try {
-    const [versions, sessions] = await Promise.all([
-      api.versions.list(m.id),
-      api.sessions.list(m.id),
-    ])
-    store.currentModel = m
-    store.versionList = versions
-    syncVersionNo()
-    store.sessions = sessions
-    store.graphOpen = true
-    store.selectedObjectId = null
-    store.messages = []
-    store.sceneSnapshot = null
-    store.snapshotVersionId = null
-
-    // 会话：优先最近会话，无则自动新建
-    let session = sessions[0] || null
-    if (!session) {
-      session = await api.sessions.create(m.id)
-      store.sessions = await api.sessions.list(m.id)
-    }
-    store.currentSession = session
-
-    // 加载会话消息与对应版本快照
-    const msgs = await api.messages.list(session.id)
-    store.messages = msgs
-    const vid = session.active_version_id || m.current_version_id
-    if (vid) {
-      const v = await api.versions.get(m.id, vid)
-      store.sceneSnapshot = v.snapshot
-      store.snapshotVersionId = vid
-      store.activeVersionId = vid
-    }
-
-    store.view = 'editor'
-  } catch (e) {
-    notify('error', e.message)
-  } finally {
-    busy.value = false
-    store.loading = false
-  }
+/* ---------- 进入编辑器：卡片点击 → 按 id 走 hash 路由（初始化由 App 统一处理） ---------- */
+function goModel(id) {
+  navigate('#/model/' + id)
 }
 
 onMounted(async () => {
@@ -200,8 +157,8 @@ onMounted(async () => {
           class="model-card"
           role="button"
           tabindex="0"
-          @click="openModel(m.id)"
-          @keydown.enter="openModel(m.id)"
+          @click="goModel(m.id)"
+          @keydown.enter="goModel(m.id)"
         >
           <div class="card-thumb">
             <img v-if="hasThumb(m)" :src="m.thumbnail" alt="" />

@@ -327,7 +327,10 @@ function applyChange(op, params, snapshot) {
         return fail('资产材质由源文件决定，仅可编辑 name/transform')
       }
       if (!LIGHT_KINDS.has(node.kind) && node.kind !== 'group') {
-        const mm = mergeMaterial(DEFAULT_MATERIAL, material)
+        // 真·部分更新：以「当前节点材质」为基（DEFAULT_MATERIAL 合并兜底，确保 map 等新增键在旧节点上也存在，
+        // 避免 mergeMaterial 的 `key in base` 白名单拒绝），未带字段不再被重置为默认。
+        const base = { ...DEFAULT_MATERIAL, ...(node.material || {}) }
+        const mm = mergeMaterial(base, material)
         if (mm.error) return fail(mm.error)
         node.material = mm.value
       }

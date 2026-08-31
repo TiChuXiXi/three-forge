@@ -112,7 +112,8 @@ async function applyMaterialEdit(key, value) {
   editing.value = true
   try {
     const material = { ...(obj.material || {}), [key]: value }
-    const res = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, material } })
+    // 传当前会话 id：落版本时同步推进该会话 active_version_id，保证继续对话从最新版本开始
+    const res = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, material } }, store.currentSession && store.currentSession.id)
     emit('updated', res.version && res.version.id)
   } catch (e) {
     notify('error', e.message)
@@ -130,7 +131,8 @@ async function applyParamEdit(key, value) {
   editing.value = true
   try {
     const params = { ...(obj.params || {}), [key]: value }
-    const res = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, params } })
+    // 传当前会话 id：落版本时同步推进该会话 active_version_id
+    const res = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, params } }, store.currentSession && store.currentSession.id)
     emit('updated', res.version && res.version.id)
   } catch (e) {
     notify('error', e.message)
@@ -153,7 +155,8 @@ async function onTextureFile(e) {
     const assetId = up.asset && up.asset.id
     if (!assetId) throw new Error('贴图上传未返回 assetId')
     const material = { ...(obj.material || {}), map: { assetId } }
-    const res = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, material } })
+    // 传当前会话 id：落版本时同步推进该会话 active_version_id
+    const res = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, material } }, store.currentSession && store.currentSession.id)
     emit('updated', res.version && res.version.id)
     notify('success', '贴图已应用')
   } catch (e2) {
@@ -172,7 +175,8 @@ async function removeTexture() {
   editing.value = true
   try {
     const material = { ...(obj.material || {}), map: null }
-    const res = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, material } })
+    // 传当前会话 id：落版本时同步推进该会话 active_version_id
+    const res = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, material } }, store.currentSession && store.currentSession.id)
     emit('updated', res.version && res.version.id)
     notify('success', '已移除贴图')
   } catch (e) {
@@ -246,7 +250,8 @@ async function applyPresetTexture(item) {
     if (!assetId) throw new Error('预设贴图下载未返回 assetId')
     // 2) obj.modify 应用到材质（全量带当前材质，保留 map 引用）
     const material = { ...(obj.material || {}), map: { assetId } }
-    const actRes = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, material } })
+    // 传当前会话 id：落版本时同步推进该会话 active_version_id
+    const actRes = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, material } }, store.currentSession && store.currentSession.id)
     emit('updated', actRes.version && actRes.version.id)
     presetOpen.value = false
     notify('success', '已下载并应用贴图 ' + (item.name || item.assetId))

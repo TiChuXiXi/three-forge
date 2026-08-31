@@ -70,6 +70,7 @@ async function request(path, { method = 'GET', body } = {}) {
 /* ---------- 模型 CRUD（契约 §1） ---------- */
 const models = {
   list: () => request('/models'),
+  get: (id) => request(`/models/${id}`),
   create: (name, description = '') => request('/models', { method: 'POST', body: { name, description } }),
   update: (id, patch) => request(`/models/${id}`, { method: 'PATCH', body: patch }),
   remove: (id) => request(`/models/${id}`, { method: 'DELETE' }),
@@ -119,11 +120,15 @@ const assets = {
    * @param {string} modelId 模型 id
    * @param {File} file      用户选择的 .glb/.obj 文件
    * @param {string} [name]  资产名（缺省后端用「导入资产」）
+   * @param {string} [sessionId] 可选：GLB/OBJ 落版本时同步推进该会话 active_version_id
    * @returns {Promise<{asset, version}>}
    */
-  async upload(modelId, file, name) {
-    const qs = name ? '?name=' + encodeURIComponent(name) : ''
-    const path = BASE + `/models/${modelId}/assets${qs}`
+  async upload(modelId, file, name, sessionId) {
+    const params = new URLSearchParams()
+    if (name) params.set('name', name)
+    if (sessionId) params.set('sessionId', sessionId)
+    const qs = params.toString()
+    const path = BASE + `/models/${modelId}/assets${qs ? '?' + qs : ''}`
     let res
     try {
       res = await fetch(path, {
@@ -163,8 +168,11 @@ const assets = {
 
 const templates = {
   list: () => request('/templates'),
-  apply: (modelId, templateId, overrides) =>
-    request(`/models/${modelId}/templates/${templateId}/apply`, { method: 'POST', body: { overrides } }),
+  apply: (modelId, templateId, overrides, sessionId) =>
+    request(`/models/${modelId}/templates/${templateId}/apply`, {
+      method: 'POST',
+      body: sessionId ? { overrides, sessionId } : { overrides },
+    }),
 }
 
 /* ---------- 预设材质贴图库（内置索引 + 运行时按需下载，契约 §2.1b） ---------- */
@@ -191,8 +199,13 @@ const actions = {
    * 执行单个变更类动作，成功返回 {version}。
    * @param {string} modelId 模型 id
    * @param {{op:string, params?:object, message?:string}} action 动作 JSON
+   * @param {string} [sessionId] 可选：落版本时同步推进该会话 active_version_id
    */
-  execute: (modelId, action) => request(`/models/${modelId}/actions`, { method: 'POST', body: { action } }),
+  execute: (modelId, action, sessionId) =>
+    request(`/models/${modelId}/actions`, {
+      method: 'POST',
+      body: sessionId ? { action, sessionId } : { action },
+    }),
 }
 
 // 现有 api 导出风格：models/sessions/messages/settings/versions + 新增 assets/templates/presets

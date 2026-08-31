@@ -34,7 +34,8 @@ async function onFileChange(e) {
   uploading.value = true
   try {
     const name = file.name.replace(/\.[^.]+$/, '') // 去扩展名作资产名
-    const res = await api.assets.upload(store.currentModel.id, file, name)
+    // 传当前会话 id：GLB/OBJ 落版本时同步推进该会话 active_version_id，保证继续对话从最新版本开始
+    const res = await api.assets.upload(store.currentModel.id, file, name, store.currentSession && store.currentSession.id)
     const newVid = res.version && res.version.id
     await refreshVersionsAndSnapshot(newVid)
     notify('success', '已导入资产 ' + name)
@@ -99,7 +100,8 @@ async function applyTemplate() {
       const raw = overrides.value[k]
       o[k] = s.type === 'number' ? Number(raw) : String(raw)
     }
-    const res = await api.templates.apply(m.id, t.id, o)
+    // 传当前会话 id：逐次落版本时同步推进该会话 active_version_id
+    const res = await api.templates.apply(m.id, t.id, o, store.currentSession && store.currentSession.id)
     await refreshVersionsAndSnapshot(res.finalVersionId)
     templateModal.value = false
     notify('success', '模板已应用')
