@@ -3,10 +3,12 @@
 // 生产模式静态托管 ../client/dist；监听 8787（可用 PORT 环境变量覆盖）；网络错误信息中文化友好。
 
 import express from 'express'
-import { existsSync, readdirSync, statSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, statSync, rmSync, writeFileSync, unlinkSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import * as db from './db.mjs'
+import { apply } from './actions.mjs'
+import { TEMPLATES } from './templates.mjs'
 import { chat, useDsh, AgentError } from './agent.mjs'
 import { chatDsh } from './agent-dsh.mjs'
 import * as dshWorker from './dsh-worker-client.mjs'
@@ -119,6 +121,11 @@ app.patch('/api/models/:id', (req, res) => {
 app.delete('/api/models/:id', (req, res) => {
   const model = db.getModel(req.params.id)
   if (!model) throw biz('模型不存在', 404)
+  // 先取资产行列表（同时已删行），再逐个清理实体文件，最后级联删除模型记录
+  const files = db.deleteModelAssets(model.id)
+  for (const f of files) {
+    try { unlinkSync(db.assetFilePath(f.id, f.ext)) } catch { /* 文件可能已缺失，忽略 */ }
+  }
   db.deleteModel(model.id)
   res.json({ ok: true })
 })
@@ -177,6 +184,148 @@ app.patch('/api/models/:id/current-version', (req, res) => {
   }
   db.setCurrentVersion(model.id, version_id)
   res.json({ ok: true, current_version_id: version_id })
+})
+
+// ============================================================
+// §4 资产上传/下载 + 参数化品类模板
+// ============================================================
+// ---------- 模板占位替换 ----------
+// 把 action.params 里形如 {{key}} 的字符串占位替换为 overrides[key] 或 paramsSchema[key].default，
+// 并按 paramsSchema[key].type 转换：'number' → Number()，'string'/'hex' → 原样字符串。
+function fillTemplateValue(value, schema, overrides) {
+  if (typeof value === 'string') {
+    const keys = [...value.matchAll(/\{\{\s*(\w+)\s*\}\}/g)].map((m) => m[1])
+    if (keys.length === 0) return value
+    // 纯占位符：整个值恰为 {{key}}，按 type 转换后直接返回
+    if (keys.length === 1 && value.trim() === `{{${keys[0]}}}`) {
+      return resolveTemplateOne(keys[0], schema, overrides)
+    }
+    // 混合文本：逐段替换，保持字符串
+    let s = value
+    for (const key of keys) {
+      const raw = resolveTemplateRaw(key, schema, overrides)
+      s = s.replace(new RegExp(`\\{\\{\\s*${key}\\s*\\}\\}`, 'g'), String(raw))
+    }
+    return s
+  }
+  if (Array.isArray(value)) return value.map((it) => fillTemplateValue(it, schema, overrides))
+  if (value && typeof value === 'object') return fillTemplateParams(value, schema, overrides)
+  return value
+}
+
+function fillTemplateParams(params, schema, overrides) {
+  const out = {}
+  for (const [k, v] of Object.entries(params || {})) {
+    out[k] = fillTemplateValue(v, schema, overrides)
+  }
+  return out
+}
+
+function resolveTemplateRaw(key, schema, overrides) {
+  if (overrides && Object.prototype.hasOwnProperty.call(overrides, key)) return overrides[key]
+  const d = schema[key]
+  if (d && Object.prototype.hasOwnProperty.call(d, 'default')) return d.default
+  throw biz(`缺少模板参数 ${key}`, 400)
+}
+
+function resolveTemplateOne(key, schema, overrides) {
+  const raw = resolveTemplateRaw(key, schema, overrides)
+  const type = schema[key]?.type
+  if (type === 'number') return Number(raw)
+  return raw // string / hex（及数组等）原样返回
+}
+
+/** 根据上传 Content-Type 推断资产类型；不识别返回 null */
+function inferAssetKind(contentType) {
+  const ct = (contentType || '').toLowerCase()
+  if (/model\/gltf-binary|application\/octet-stream/.test(ct)) return 'glb'
+  if (/text\/plain/.test(ct)) return 'obj'
+  return null
+}
+
+// 上传资产：原始二进制 body（必须路由级 express.raw，绕过全局 2mb JSON 限制）
+app.post('/api/models/:id/assets', express.raw({ type: () => true, limit: '50mb' }), (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+  const body = req.body
+  if (!Buffer.isBuffer(body) || body.length === 0) throw biz('上传内容为空', 400)
+  const kind = inferAssetKind(req.headers['content-type'])
+  if (!kind) throw biz('不支持的 Content-Type，仅支持 GLB(model/gltf-binary/octet-stream) 或 OBJ(text/plain)', 415)
+  const ext = kind
+  const assetId = db.shortId('a_')
+  // name 优先取 query 的 name，缺省「导入资产」
+  const name = (typeof req.query.name === 'string' && req.query.name.trim() !== '') ? req.query.name.trim() : '导入资产'
+
+  // 写入文件（用 db.assetFilePath 规避手工拼字符串）+ 插行
+  const filePath = db.assetFilePath(assetId, ext)
+  writeFileSync(filePath, body)
+  const asset = db.createAsset({ id: assetId, model_id: model.id, kind, name, ext, mime: req.headers['content-type'], size: body.length })
+
+  // 导入即动作：读当前快照 → apply → 若成功则 advanceVersion 落版本；失败则回滚文件+行
+  const cur = db.getVersion(model.id, model.current_version_id)
+  const r = apply(cur.snapshot, { op: 'scene.import_asset', params: { assetId, kind, name }, message: `导入资产 ${name}` })
+  if (!r.ok) {
+    try { unlinkSync(filePath) } catch { /* ignore */ }
+    db.deleteAsset(assetId)
+    throw biz(`导入资产失败：${r.message}`, 400)
+  }
+  const version = db.advanceVersion(model.id, null, {
+    parentId: model.current_version_id,
+    snapshot: r.snapshot,
+    action: { op: 'scene.import_asset', params: { assetId, kind, name }, result: { ok: true, touchedId: r.touchedId } },
+    label: `导入资产 ${name}`,
+  })
+  res.status(201).json({ asset, version })
+})
+
+// 下载资产：按 kind 回字节流，短缓存
+app.get('/api/assets/:id', (req, res) => {
+  const asset = db.getAsset(req.params.id)
+  if (!asset) throw biz('资产不存在', 404)
+  const filePath = db.assetFilePath(asset.id, asset.ext)
+  if (!existsSync(filePath)) throw biz('资产文件缺失', 404)
+  res.setHeader('Content-Type', asset.kind === 'glb' ? 'model/gltf-binary' : 'text/plain')
+  res.setHeader('Cache-Control', 'private, max-age=3600')
+  res.sendFile(filePath)
+})
+
+// 模板列表（不含 actions 数组，省 token）
+app.get('/api/templates', (_req, res) => {
+  res.json(TEMPLATES.map((t) => ({ id: t.id, name: t.name, description: t.description, paramsSchema: t.paramsSchema })))
+})
+
+// 模板应用：逐条替换占位 → apply → advanceVersion（失败即中止，已落版本保留在 DAG）
+app.post('/api/models/:id/templates/:templateId/apply', (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+  const template = TEMPLATES.find((t) => t.id === req.params.templateId)
+  if (!template) throw biz('模板不存在', 404)
+  const overrides = (req.body && req.body.overrides && typeof req.body.overrides === 'object' && !Array.isArray(req.body.overrides)) ? req.body.overrides : {}
+
+  let currentSnapshot = db.getVersion(model.id, model.current_version_id).snapshot
+  let lastVersionId = model.current_version_id
+  const versions = []
+  for (const action of template.actions) {
+    let params
+    try {
+      params = fillTemplateParams(action.params, template.paramsSchema, overrides)
+    } catch (err) {
+      throw err instanceof AgentError ? err : biz(err.message, 400)
+    }
+    const filled = { op: action.op, params, message: action.message }
+    const r = apply(currentSnapshot, filled)
+    if (!r.ok) {
+      throw biz(`模板动作「${action.op}」执行失败：${r.message}`, 400, {
+        appliedVersionCount: versions.length,
+        errorAction: action,
+      })
+    }
+    const nv = db.advanceVersion(model.id, null, { parentId: lastVersionId, snapshot: r.snapshot, action: filled, label: action.message })
+    versions.push(nv.id)
+    currentSnapshot = r.snapshot
+    lastVersionId = nv.id
+  }
+  res.json({ finalVersionId: lastVersionId, versions })
 })
 
 // ============================================================
@@ -431,6 +580,9 @@ app.use((err, _req, res, _next) => {
   } else if (err instanceof SyntaxError && err.type === 'entity.parse.failed') {
     status = 400
     body = { error: '请求体不是合法 JSON' }
+  } else if (err instanceof AgentError && err.code && typeof err.code === 'object') {
+    // 附加业务数据（如模板应用失败的 appliedVersionCount / errorAction）
+    body = { ...err.code, message: err.message }
   }
   if (status >= 500) console.error('[server error]', err)
   res.status(status).json(body)

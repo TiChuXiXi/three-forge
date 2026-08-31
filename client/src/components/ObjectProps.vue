@@ -55,6 +55,8 @@ function colorPreview(c) {
 
 const materialColor = computed(() => colorPreview(selected.value && selected.value.material && selected.value.material.color))
 const kindText = computed(() => String((selected.value && selected.value.kind) || ''))
+// GLB/OBJ 资产节点：材质由源文件决定，本面板不渲染材质/参数表单，仅展示来源标识 + 变换
+const isAsset = computed(() => kindText.value === 'glb' || kindText.value === 'obj')
 </script>
 
 <template>
@@ -78,6 +80,20 @@ const kindText = computed(() => String((selected.value && selected.value.kind) |
           <span class="prop-value mono">{{ selected.id }}</span>
         </div>
       </div>
+
+      <template v-if="isAsset">
+        <div class="prop-card">
+          <div class="prop-sec">资产（GLB/OBJ）</div>
+          <div class="prop-row">
+            <span class="prop-label">来源</span>
+            <span class="prop-value mono">{{ selected.kind === 'glb' ? 'GLB 二进制' : 'OBJ 文本' }}（材质由源文件决定）</span>
+          </div>
+          <div v-if="selected.assetId" class="prop-row">
+            <span class="prop-label">资产 ID</span>
+            <span class="prop-value mono">{{ selected.assetId }}</span>
+          </div>
+        </div>
+      </template>
 
       <template v-if="kindText === 'group'">
         <div class="prop-card">
@@ -118,8 +134,8 @@ const kindText = computed(() => String((selected.value && selected.value.kind) |
           </div>
         </div>
 
-        <!-- 材质 -->
-        <template v-if="selected.material && !kindText.endsWith('-light')">
+        <!-- 材质（资产来源文件决定，隐藏） -->
+        <template v-if="!isAsset && selected.material && !kindText.endsWith('-light')">
           <div class="prop-card">
             <div class="prop-sec">材质</div>
             <div class="prop-row">
@@ -142,8 +158,8 @@ const kindText = computed(() => String((selected.value && selected.value.kind) |
           </div>
         </template>
 
-        <!-- kind 专属参数 -->
-        <div v-if="selected.params && Object.keys(selected.params).length" class="prop-card">
+        <!-- kind 专属参数（资产节点无 params，隐藏） -->
+        <div v-if="!isAsset && selected.params && Object.keys(selected.params).length" class="prop-card">
           <div class="prop-sec">参数（{{ selected.kind }}）</div>
           <div v-for="(val, key) in selected.params" :key="key" class="prop-row">
             <span class="prop-label">{{ key }}</span>

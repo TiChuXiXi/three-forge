@@ -7,7 +7,10 @@
 import * as THREE from 'three'
 import { FontLoader } from 'three/addons/loaders/FontLoader.js'
 import { TextGeometry } from 'three/addons/geometries/TextGeometry.js'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js'
 import helvetiker from 'three/examples/fonts/helvetiker_regular.typeface.json' with { type: 'json' }
+import { api } from '../api'
 
 // 字体对象只解析一次
 let _font = null
@@ -16,6 +19,135 @@ function getFont() {
     _font = new FontLoader().parse(helvetiker)
   }
   return _font
+}
+
+/* ==========================================================================
+ * GLB/OBJ 资产异步加载
+ * --------------------------------------------------------------------------
+ * 快照里 kind='glb'|'obj' 的节点只带 assetId/name/transform，不含几何/材质。
+ * 加载策略：先放共享占位 Group + 半透明示意盒，异步 fetch 原始字节 → Blob URL →
+ * loader 解析 → 产物挂入占位组。产物按 assetId 缓存于模块级 assetCache：
+ *  - 同 assetId（短 id 全局唯一）跨快照复用，不重复下载/解析；
+ *  - 不随 dispose 释放（几何/材质由缓存持有），占位盒等临时资源才释放；
+ *  - 挂载前用 parent 判定 group 是否仍在场景中（异步回调晚到时不污染重建后的树）。
+ * ========================================================================== */
+
+// assetId → { loaded, root, promise }（root 为解析后的 Object3D，loaded=true 后可直接复用）
+const assetCache = new Map()
+
+/** 半透明示意盒：体现「加载中」 */
+function makeAssetPlaceholder() {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshBasicMaterial({ color: '#0e2f38', transparent: true, opacity: 0.4 })
+  )
+  mesh.name = '__asset_placeholder__'
+  return mesh
+}
+
+/** 加载失败占位：红色小方盒 */
+function makeAssetError() {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5, 0.5, 0.5),
+    new THREE.MeshBasicMaterial({ color: '#ff2e50' })
+  )
+  mesh.name = '__asset_error__'
+  return mesh
+}
+
+/** 移除组内加载中占位盒并释放其临时资源（产物替换前调用） */
+function clearAssetPlaceholder(group) {
+  const ph = group.getObjectByName('__asset_placeholder__')
+  if (ph) {
+    group.remove(ph)
+    if (ph.geometry) ph.geometry.dispose()
+    if (ph.material) ph.material.dispose()
+  }
+}
+
+/**
+ * 判定 group 是否仍挂载在场景中（parent 沿链存在）。异步回调用。
+ * 注意：若某资产嵌套在已整棵移除的子树下，其直接 parent 可能仍非空，此时最坏情况是
+ * 把产物挂到一个不会被渲染的隔离子树，无害且下轮随 GC 回收；重建时父容器先被 objectRoot
+ * 移除，故本判定在常规场景下足够安全。
+ */
+function isAttached(group) {
+  return Boolean(group.parent)
+}
+
+/**
+ * 克隆缓存产物为一个独立实例用于挂载。
+ * 同一 assetId 可能被多个节点引用；Three.js 一个 Object3D 只能有一个 parent，
+ * 故不能直接复用同一 root —— 需 clone 出独立对象树。clone 默认共享几何/材质，
+ * 顶层标记 isAssetRoot 使 disposeTree 跳过整个子树（共享产物不被重复释放）。
+ */
+function cloneAssetRoot(root) {
+  const inst = root.clone(true)
+  inst.userData = { ...(inst.userData || {}), isAssetRoot: true }
+  return inst
+}
+
+/** 解析资产原始字节为 THREE.Object3D（GLB→gltf.scene；OBJ→ObjGroup） */
+async function fetchAssetRoot(assetId, kind) {
+  const res = await fetch(api.assets.url(assetId))
+  if (!res.ok) throw new Error('资产下载失败（HTTP ' + res.status + '）')
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  try {
+    if (kind === 'glb') {
+      const gltf = await new GLTFLoader().loadAsync(url)
+      return gltf.scene
+    }
+    // OBJ：只解析几何（OBJ 内嵌 MTL 关联不加载，材质由源文件决定）
+    return await new OBJLoader().loadAsync(url)
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+/**
+ * 把资产异步加载进占位组（同步调用，不 await，占位先行）
+ * @param {THREE.Group} group 资产占位组（userData 含 assetId/kind）
+ */
+function loadAssetInto(group, assetId, kind) {
+  const cached = assetCache.get(assetId)
+  // 命中且已加载：克隆复用产物
+  if (cached && cached.loaded) {
+    if (cached.root && isAttached(group)) {
+      clearAssetPlaceholder(group)
+      group.add(cloneAssetRoot(cached.root))
+    }
+    return
+  }
+  // 未命中或加载中：复用同一 promise，避免同资产并发重复下载/解析
+  if (!cached || !cached.promise) {
+    const entry = { loaded: false, root: null, promise: null }
+    entry.promise = fetchAssetRoot(assetId, kind)
+      .then((root) => {
+        entry.root = root
+        entry.loaded = true
+        return root
+      })
+      .catch((err) => {
+        entry.promise = null // 失败后允许重试
+        entry.loaded = false
+        throw err
+      })
+    assetCache.set(assetId, entry)
+  }
+  const entry = assetCache.get(assetId)
+  entry.promise
+    .then((root) => {
+      // 挂载前确认 group 仍在场景中（避免重建后的旧占位被迟到回调污染）
+      if (root && isAttached(group)) {
+        clearAssetPlaceholder(group)
+        group.add(cloneAssetRoot(root))
+      }
+    })
+    .catch((err) => {
+      console.warn('资产加载失败，assetId=' + assetId + ' kind=' + kind, err)
+      if (isAttached(group)) group.add(makeAssetError())
+    })
 }
 
 const R = Math.PI / 180
@@ -157,6 +289,14 @@ export function buildObject(obj) {
   ) {
     node = makeLight(kind, params, transform)
     node.name = obj.name || obj.id
+  } else if (kind === 'glb' || kind === 'obj') {
+    // 资产占位组：先放半透明示意盒（体现「加载中」），异步加载产物后替换。
+    // 材质由源文件决定，Geo/材质经 assetCache 缓存复用，不在此处兜底默认几何。
+    node = new THREE.Group()
+    node.name = obj.name || obj.id
+    node.userData.assetId = obj.assetId
+    node.add(makeAssetPlaceholder())
+    loadAssetInto(node, obj.assetId, kind)
   } else {
     const geo = makeGeometry(kind, params)
     node = new THREE.Mesh(geo, kind === 'text' || material ? makeMaterial(material) : makeMaterial())
@@ -191,10 +331,17 @@ export function rebuildObjects(objectRoot, snapshot) {
   return objectRoot
 }
 
-/** 递归释放几何体与材质（含 group 子树），避免显存泄漏 */
+/** 递归释放几何体与材质（含 group 子树），避免显存泄漏。
+ *  注意：GLB/OBJ 资产产物在 assetCache 中按 assetId 缓存，被多个节点/快照复用，
+ *  故标记为 isAssetRoot 的节点（及其子树）不在此处 dispose，只释放占位盒等临时资源；
+ *  仅当资产根自身也被当作普通节点时才 dispose 属正常范围（本实现不走该路径）。 */
 export function disposeTree(root) {
   if (!root) return
-  root.traverse((o) => {
+  const stack = [root]
+  while (stack.length) {
+    const o = stack.pop()
+    // 资产根：几何/材质由 assetCache 持有，跳过其子树，勿释放共享产物
+    if (o.userData && o.userData.isAssetRoot) continue
     if (o.geometry) o.geometry.dispose()
     if (o.material) {
       const mats = Array.isArray(o.material) ? o.material : [o.material]
@@ -203,7 +350,8 @@ export function disposeTree(root) {
         m.dispose()
       })
     }
-  })
+    for (const c of o.children) stack.push(c)
+  }
 }
 
 /** 依据快照 scene 配置地面/网格（GridHelper 半透明青 #0e2f38） */

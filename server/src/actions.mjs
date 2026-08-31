@@ -6,7 +6,7 @@
 // ---------- 白名单与默认值 ----------
 const OPS = new Set([
   'message', 'snapshot', 'list',
-  'scene.set_bg', 'scene.set_ground', 'scene.clear',
+  'scene.set_bg', 'scene.set_ground', 'scene.clear', 'scene.import_asset',
   'obj.add', 'obj.modify', 'obj.duplicate', 'obj.delete', 'obj.set_visible', 'obj.select',
   'model.create', 'model.rename', 'model.delete', 'model.list',
   'done', 'ask', 'error',
@@ -230,6 +230,32 @@ function applyChange(op, params, snapshot) {
     return okResult(snapshot, null, null, { kind: 'change' })
   }
 
+  // ----- scene.import_asset（把已上传的 GLB/OBJ 资产作为叶子节点放入场景） -----
+  // 注意：assetId 只做纯结构校验（非空字符串），存在性/归属由调用方（DSH 工具/上传路由）验证。
+  if (op === 'scene.import_asset') {
+    const { assetId, kind, name, transform, parent } = params
+    if (!isStr(assetId) || assetId.trim() === '') return fail('scene.import_asset 需要非空 assetId 参数')
+    if (kind !== 'glb' && kind !== 'obj') return fail('scene.import_asset 仅支持 glb/obj 资产，不支持 kind「' + kind + '」')
+    const nameVal = name === undefined ? assetId : name
+    if (!isStr(nameVal) || nameVal.trim() === '') return fail('scene.import_asset: name 必须是非空字符串')
+    const tm = mergeTransform(DEFAULT_TRANSFORM, transform)
+    if (tm.error) return fail(tm.error)
+
+    // 资产节点：不走 buildObject（不挂默认 material），材质由源文件决定，只挂关键标识字段
+    const id = nextObjectId(snapshot)
+    const node = { id, kind, name: nameVal, assetId, transform: tm.value, visible: true }
+    if (parent !== undefined) {
+      const hit = findObject(snapshot.objects, parent)
+      if (!hit) return fail(`scene.import_asset: 父物体 ${parent} 不存在`)
+      if (hit.node.kind !== 'group') return fail(`scene.import_asset: parent ${parent} 不是 group，无法挂载子物体`)
+      if (!Array.isArray(hit.node.children)) hit.node.children = []
+      hit.node.children.push(node)
+    } else {
+      snapshot.objects.push(node)
+    }
+    return okResult(snapshot, id, null, { kind: 'change' })
+  }
+
   // ----- obj.add -----
   if (op === 'obj.add') {
     const { kind, name, params: p, material, transform, parent } = params
@@ -285,10 +311,16 @@ function applyChange(op, params, snapshot) {
       if (pm.error) return fail(pm.error)
       node.params = pm.value
     }
-    if (material !== undefined && !LIGHT_KINDS.has(node.kind) && node.kind !== 'group') {
-      const mm = mergeMaterial(DEFAULT_MATERIAL, material)
-      if (mm.error) return fail(mm.error)
-      node.material = mm.value
+    if (material !== undefined) {
+      // 资产节点：材质由源文件决定，禁止编辑（仅可改 name/transform）
+      if (node.kind === 'glb' || node.kind === 'obj') {
+        return fail('资产材质由源文件决定，仅可编辑 name/transform')
+      }
+      if (!LIGHT_KINDS.has(node.kind) && node.kind !== 'group') {
+        const mm = mergeMaterial(DEFAULT_MATERIAL, material)
+        if (mm.error) return fail(mm.error)
+        node.material = mm.value
+      }
     }
     if (transform !== undefined) {
       const tm = mergeTransform(node.transform || DEFAULT_TRANSFORM, transform)

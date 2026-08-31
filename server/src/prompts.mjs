@@ -18,6 +18,7 @@ const ACTION_TABLE = [
   ['scene.set_bg', '{color}', '变更', '背景色（#RRGGBB）'],
   ['scene.set_ground', '{visible?, grid?, color?, size?}', '变更', '地面与网格参数'],
   ['scene.clear', '{}', '变更', '清空全部物体'],
+  ['scene.import_asset', '{assetId, kind, name?, transform?, parent?}', '变更', '把已上传的 GLB/OBJ 资产放入场景；assetId 必填（已上传资产 id，不能自造），kind 为 glb/obj，transform/parent 可选'],
   ['model.create', '{name, description?}', '变更', '新建模型（系统自动切换上下文）'],
   ['model.rename', '{name}', '变更', '重命名当前模型'],
   ['model.list', '{}', '查询', '列出全部模型'],
@@ -77,8 +78,48 @@ export function systemPrompt() {
 
 // ---------- 快照序列化（>6000 字符截断提示） ----------
 const SNAPSHOT_LIMIT = 6000
+
+/** glb/obj 资产节点的裁剪描述符：只暴露核心标识与变换摘要，绝不输出网格/材质细节 */
+function assetDescriptor(node) {
+  const t = node.transform
+  const vis = t && t.visible !== undefined ? t.visible : node.visible ?? true
+  const parts = [`[${node.kind} assetId=${node.assetId} name=${node.name} visible=${vis}`]
+  if (t && Array.isArray(t.position)) parts.push(`pos=[${t.position.join(',')}]`)
+  if (t && Array.isArray(t.scale)) parts.push(`scale=[${t.scale.join(',')}]`)
+  return parts.join(' ') + ']'
+}
+
+/** 逐值序列化（缩进 1，与 JSON.stringify(v, null, 1) 风格一致）；数组内 glb/obj 节点用描述符替换 */
+function prettyValue(v, indent) {
+  const pad = ' '.repeat(indent)
+  if (v === null) return 'null'
+  if (typeof v === 'string') return JSON.stringify(v)
+  if (typeof v === 'number') return String(v)
+  if (typeof v === 'boolean') return String(v)
+  if (Array.isArray(v)) {
+    if (v.length === 0) return '[]'
+    const items = v.map((it) => pad + '  ' + prettyNode(it, indent + 2))
+    return '[\n' + items.join(',\n') + '\n' + pad + ']'
+  }
+  if (typeof v === 'object') {
+    const keys = Object.keys(v)
+    if (keys.length === 0) return '{}'
+    const items = keys.map((k) => pad + '  ' + JSON.stringify(k) + ': ' + prettyNode(v[k], indent + 2))
+    return '{\n' + items.join(',\n') + '\n' + pad + '}'
+  }
+  return String(v)
+}
+
+/** 节点级序列化：glb/obj 资产节点输出裁剪描述符，其余保持 JSON 文本 */
+function prettyNode(v, indent) {
+  if (v && typeof v === 'object' && (v.kind === 'glb' || v.kind === 'obj')) {
+    return assetDescriptor(v)
+  }
+  return prettyValue(v, indent)
+}
+
 export function snapshotToText(snapshot) {
-  let text = JSON.stringify(snapshot, null, 1)
+  let text = prettyValue(snapshot, 0)
   if (text.length > SNAPSHOT_LIMIT) {
     text = text.slice(0, SNAPSHOT_LIMIT) + '\n…（场景快照过长，已截断前 6000 字符，如需完整状态请使用 snapshot 动作）'
   }

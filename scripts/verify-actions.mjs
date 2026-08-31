@@ -79,6 +79,43 @@ ok('list 查询快照不变', r.ok && r.snapshot === snap)
 // group 拒绝 params 后 snap 应未改变
 ok('group 拒绝后 snap 未变', JSON.stringify(snap) !== beforeGroup)
 
+// ============================================================
+// scene.import_asset（用独立干净快照测试，避免与上方 snap 相互污染）
+// ============================================================
+let cs = JSON.parse(JSON.stringify(ROOT_SNAPSHOT))
+const cstep = (action) => { const rr = apply(cs, action); if (rr.ok) cs = rr.snapshot; return rr }
+r = cstep({ op: 'scene.import_asset', params: { assetId: 'a_mech', kind: 'glb', name: '机甲', transform: { position: [0, 1, 0], scale: [2, 2, 2] } }, message: '导入' })
+ok('scene.import_asset 建节点 kind/assetId/name 正确', r.ok && r.touchedId === 'o1' && cs.objects[0].kind === 'glb' && cs.objects[0].assetId === 'a_mech' && cs.objects[0].name === '机甲')
+ok('scene.import_asset transform 合并+默认 visible 存在', r.ok && JSON.stringify(cs.objects[0].transform.position) === '[0,1,0]' && JSON.stringify(cs.objects[0].transform.scale) === '[2,2,2]' && cs.objects[0].transform.visible === true)
+ok('scene.import_asset 不挂默认 material', r.ok && cs.objects[0].material === undefined)
+ok('scene.import_asset 场景节点数变化正确(+1)', r.ok && cs.objects.length === 1)
+
+r = cstep({ op: 'scene.import_asset', params: { assetId: 'a_mini', kind: 'obj', name: '模型', transform: { position: [3, 0, 0] } }, message: 'x' })
+ok('scene.import_asset 支持 obj 资产', r.ok && r.touchedId === 'o2' && cs.objects.length === 2)
+
+r = cstep({ op: 'scene.import_asset', params: { assetId: 'a_bad', kind: 'blob' }, message: 'x' })
+ok('scene.import_asset 非法 kind 拒绝', !r.ok && /glb\/obj/.test(r.message))
+r = cstep({ op: 'scene.import_asset', params: { kind: 'glb' }, message: 'x' })
+ok('scene.import_asset 缺失 assetId 拒绝', !r.ok)
+r = cstep({ op: 'scene.import_asset', params: { assetId: 'a_bad', kind: 'glb', name: '' }, message: 'x' })
+ok('scene.import_asset 空 name 拒绝', !r.ok)
+
+// obj.modify：改 name/transform 生效；改 material 拒绝
+const aId = cs.objects[0].id
+r = cstep({ op: 'obj.modify', params: { id: aId, name: '新名', transform: { scale: [3, 3, 3] } }, message: 'x' })
+ok('obj.modify 改资产节点 name/transform 生效', r.ok && cs.objects.find((o) => o.id === aId).name === '新名' && JSON.stringify(cs.objects.find((o) => o.id === aId).transform.scale) === '[3,3,3]')
+r = cstep({ op: 'obj.modify', params: { id: aId, material: { color: '#000000' } }, message: 'x' })
+ok('obj.modify 改资产节点 material 拒绝', !r.ok && /源文件/.test(r.message))
+
+// obj.duplicate：复制资产节点（子树新 id + 位置偏移）
+r = cstep({ op: 'obj.duplicate', params: { id: aId }, message: 'x' })
+ok('obj.duplicate 复制资产节点（新 id+偏移）', r.ok && r.touchedId !== aId && cs.objects.length === 3 && JSON.stringify(cs.objects.find((o) => o.id === r.touchedId).transform.position) === '[0.5,1,0.5]')
+
+// scene.clear 后 import 成功（复用空场景 → o1）
+r = cstep({ op: 'scene.clear', params: {}, message: 'x' })
+r = cstep({ op: 'scene.import_asset', params: { assetId: 'a_new', kind: 'obj', name: '新' }, message: 'x' })
+ok('scene.clear 后 import 成功生成 o1', r.ok && r.touchedId === 'o1' && cs.objects.length === 1)
+
 // model.delete 转 needConfirm
 r = apply(snap, { op: 'model.delete', params: {}, message: 'x' })
 ok('model.delete needConfirm', r.needConfirm === true)

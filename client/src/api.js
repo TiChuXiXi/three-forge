@@ -51,12 +51,17 @@ async function request(path, { method = 'GET', body } = {}) {
 
   if (!res.ok) {
     const code = data && data.error
-    const msg = code
-      ? ERROR_TEXT[code] || String(code)
-      : '请求失败（HTTP ' + res.status + '）。' + (res.status === 404 ? '目标资源不存在，可能已被删除。' : '')
+    // 优先用后端返回的 message（如模板应用失败附带 appliedVersionCount/errorAction 的友好文案）；
+    // 次选 code 的错误码映射；最后回退 HTTP 状态文案。
+    const msg = data && data.message
+      ? String(data.message)
+      : code
+        ? ERROR_TEXT[code] || String(code)
+        : '请求失败（HTTP ' + res.status + '）。' + (res.status === 404 ? '目标资源不存在，可能已被删除。' : '')
     const err = new Error(msg)
     err.status = res.status
     err.code = code
+    err.data = data // 暴露原始响应体，供调用方读取 appliedVersionCount/errorAction 等附加业务数据
     throw err
   }
   return data
@@ -105,7 +110,64 @@ const settings = {
   test: () => request('/settings/test', { method: 'POST' }),
 }
 
-// 任务规格要求导出 api.models / sessions / messages / settings / versions
-export const api = { models, sessions, messages, settings, versions }
+/* ---------- 资产（GLB/OBJ）与品类模板（契约 §4） ---------- */
+// 资产上传：body 为原始二进制，不走 JSON request()（request 仅发 JSON body）。
+// 上传后后端已自动 apply(scene.import_asset) 并落版本，返回 { asset, version }。
+const assets = {
+  /**
+   * 上传资产文件为原始二进制
+   * @param {string} modelId 模型 id
+   * @param {File} file      用户选择的 .glb/.obj 文件
+   * @param {string} [name]  资产名（缺省后端用「导入资产」）
+   * @returns {Promise<{asset, version}>}
+   */
+  async upload(modelId, file, name) {
+    const qs = name ? '?name=' + encodeURIComponent(name) : ''
+    const path = BASE + `/models/${modelId}/assets${qs}`
+    let res
+    try {
+      res = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      })
+    } catch (e) {
+      const err = new Error(
+        '无法连接后端服务（' + path + '）。请确认后端已在 8787 端口启动，并检查网络后重试。'
+      )
+      err.kind = 'network'
+      err.cause = e
+      throw err
+    }
+    let data = null
+    try {
+      data = await res.json()
+    } catch (e) {
+      /* 空响应或非 JSON */
+    }
+    if (!res.ok) {
+      const err = new Error(
+        (data && (data.message || data.error)) || '请求失败（HTTP ' + res.status + '）。'
+      )
+      err.status = res.status
+      err.data = data
+      throw err
+    }
+    return data
+  },
+  /** 资产下载地址（供 three 按 assetId fetch 原始字节流） */
+  url(assetId) {
+    return BASE + '/assets/' + assetId
+  },
+}
+
+const templates = {
+  list: () => request('/templates'),
+  apply: (modelId, templateId, overrides) =>
+    request(`/models/${modelId}/templates/${templateId}/apply`, { method: 'POST', body: { overrides } }),
+}
+
+// 现有 api 导出风格：models/sessions/messages/settings/versions + 新增 assets/templates
+export const api = { models, sessions, messages, settings, versions, assets, templates }
 
 export default api

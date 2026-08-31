@@ -27,6 +27,18 @@ model 对象：`{id,name,description,thumbnail,current_version_id,created_at,upd
 
 快照对象：见 design.md 第 3 节（scene+objects）。根版本 snapshot = `{"scene":{...默认},"objects":[]}`。
 
+## 2.1 资产与模板（GLB/OBJ 导入 + 参数化品类模板）
+
+| 方法 | 路径 | 请求体 | 响应 |
+|---|---|---|---|
+| POST | /api/models/:id/assets | 原始二进制 body（Content-Type: `model/gltf-binary`/`application/octet-stream`→glb；`text/plain`→obj；其余 415；`?name=` 可指定资产名） | `201 {asset, version}`；asset 含 id/model_id/kind/name/ext/mime/size；上传成功即落版本（导入即动作） |
+| GET | /api/assets/:id | — | 资产字节流（glb→`model/gltf-binary`，obj→`text/plain`），`Cache-Control: private, max-age=3600` |
+| GET | /api/templates | — | `[{id,name,description,paramsSchema}]`（不含 actions 数组） |
+| POST | /api/models/:id/templates/:templateId/apply | `{overrides?}`（对象，值为字符串/数字/数组，占位替换用 `String(value)`） | `{finalVersionId, versions:[...]}`；参数缺失/动作失败返回 400（失败时已落版本保留在 DAG，可回滚） |
+
+- 上传逻辑：校验模型存在(404)、body 非空(400)、Content-Type 可推断(415)；写入 `server/data/assets/<shortId('a_')>.<ext>`；`db.createAsset`；随后读当前快照 `apply(scene.import_asset)`，成功则 `db.advanceVersion(modelId, null, ...)`，失败则回滚已写文件+已插行并返回 400。
+- 模板应用：`paramsSchema` 每键带 `type: number|string|hex`；动作 params 中 `{{key}}` 取 `overrides[key]` 或 `paramsSchema[key].default`，缺失返回 `缺少模板参数 xxx`；type=number 用 `Number()`，hex/string 原样。逐条 `apply(snapshotCopy, action)`，**失败即中止**，返回 `{message, appliedVersionCount, errorAction}`。
+
 ## 3. 会话与消息
 
 | 方法 | 路径 | 请求体 | 响应 |
@@ -71,6 +83,7 @@ model 对象：`{id,name,description,thumbnail,current_version_id,created_at,upd
 | scene.set_bg | `{color}` | 变更 | 背景色 |
 | scene.set_ground | `{visible?, grid?, color?, size?}` | 变更 | 地面/网格 |
 | scene.clear | `{}` | 变更 | 清空全部物体 |
+| scene.import_asset | `{assetId,kind,name?,transform?,parent?}` | 变更 | 把已上传的 GLB/OBJ 资产放入场景；assetId 必填（已上传资产 id，不能自造），kind∈glb/obj，材质由源文件决定（obj.modify 只能改 name/transform） |
 | obj.add | `{kind,name,params?,material?,transform?,parent?}` | 变更 | 新增物体；kind∈box/sphere/cylinder/cone/torus/plane/text/group/ambient-light/directional-light/point-light；自动分配 id（o1,o2…全局自增） |
 | obj.modify | `{id, name?, params?, material?, transform?}` | 变更 | 部分更新 |
 | obj.duplicate | `{id}` | 变更 | 复制（含子树，新 id，位置偏移 +0.5,0,0.5） |

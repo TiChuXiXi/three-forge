@@ -77,6 +77,15 @@ function schemaFor(op) {
       }
     case 'scene.clear':
       return { message: { type: 'string' } }
+    case 'scene.import_asset':
+      return {
+        assetId: { type: 'string', required: true, description: '已上传资产 id（来自上传接口，不能自造）' },
+        kind: { ...enumOf(['glb', 'obj']), description: '资产类型（glb/obj）', required: true },
+        name: { type: 'string', description: '资产在场景中的名称（缺省用 assetId）' },
+        transform: openObj(),
+        parent: { type: 'string', description: '父 group 的 id' },
+        message: { type: 'string', description: '本次动作的中文说明' },
+      }
     case 'snapshot':
       return {}
     case 'list':
@@ -117,6 +126,7 @@ function descriptionFor(op) {
     'scene.set_bg': '设置场景背景色（#RRGGBB），生成新版本。',
     'scene.set_ground': '设置地面与网格参数（visible/grid/color/size），生成新版本。',
     'scene.clear': '清空场景全部物体，生成新版本。',
+    'scene.import_asset': '把已经上传的 GLB/OBJ 资产作为物体放入场景（assetId 必须来自已上传资产、属于当前模型，不能自造），生成新版本。',
     'model.create': '新建一个模型（系统切换上下文），生成模型记录。',
     'model.rename': '重命名当前模型。',
     'model.list': '列出全部模型。',
@@ -144,6 +154,7 @@ function labelFor(op, params) {
     case 'scene.set_bg': return p.color ? `背景色设为 ${p.color}` : '设置背景色'
     case 'scene.set_ground': return '设置地面参数'
     case 'scene.clear': return '清空全部物体'
+    case 'scene.import_asset': return p.name ? `导入资产 ${p.name}` : '导入资产'
     case 'snapshot': return '回显场景快照'
     case 'list': return (p.target === 'models' ? '列出模型' : '列出物体')
     case 'message': return (p.text || '文本回复')
@@ -205,6 +216,19 @@ export function buildSceneTools({ defineTool, getState }) {
         state.terminal = { type: 'ask', message: res.message }
         state.steps.push({ op, params, versionId: null, label: res.message, message: res.message, touchedId: null, ok: false })
         return resultFor(state, { ok: false, message: res.message, needConfirm: true })
+      }
+
+      // scene.import_asset：调用 apply 前校验资产归属（assetId 必须存在且属于当前模型，不能自造）
+      if (op === 'scene.import_asset') {
+        const asset = params.assetId ? db.getAsset(params.assetId) : null
+        if (!asset) {
+          state.steps.push({ op, params, versionId: null, label, message: '资产不存在，请先上传', touchedId: null, ok: false })
+          return resultFor(state, { ok: false, message: `资产 ${String(params.assetId)} 不存在，请先上传到当前模型` })
+        }
+        if (asset.model_id !== state.modelId) {
+          state.steps.push({ op, params, versionId: null, label, message: '资产不属于当前模型', touchedId: null, ok: false })
+          return resultFor(state, { ok: false, message: `资产 ${String(params.assetId)} 不属于当前模型，请先上传到当前模型` })
+        }
       }
 
       // 其余动作统一走 apply（查询/纯文本不产生新版本；变更类落版本）

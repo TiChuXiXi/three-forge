@@ -14,6 +14,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const DATA_DIR = join(__dirname, '..', 'data')
 mkdirSync(DATA_DIR, { recursive: true })
 const DB_PATH = join(DATA_DIR, 'three-forge.db')
+// 资产二进制目录（GLB/OBJ 源文件），与数据库同置于 DATA_DIR 下
+export const ASSETS_DIR = join(DATA_DIR, 'assets')
+mkdirSync(ASSETS_DIR, { recursive: true })
 
 // ---------- 常量 ----------
 // 根版本空场景快照（api.md 第 2 节 / 任务规格固定值）
@@ -94,6 +97,17 @@ CREATE TABLE IF NOT EXISTS memories (
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS assets (
+  id TEXT PRIMARY KEY,
+  model_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('glb','obj')),
+  name TEXT NOT NULL,
+  ext TEXT NOT NULL,
+  mime TEXT,
+  size INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
 );
 `)
 
@@ -215,6 +229,7 @@ export function deleteModel(id) {
     db.prepare('DELETE FROM sessions WHERE model_id = ?').run(id)
     db.prepare('DELETE FROM versions WHERE model_id = ?').run(id)
     db.prepare('DELETE FROM memories WHERE model_id = ?').run(id)
+    db.prepare('DELETE FROM assets WHERE model_id = ?').run(id)
     db.prepare('DELETE FROM models WHERE id = ?').run(id)
   })
   del()
@@ -223,6 +238,46 @@ export function deleteModel(id) {
 
 export function setModelThumbnail(id, thumbnail) {
   db.prepare('UPDATE models SET thumbnail = ?, updated_at = ? WHERE id = ?').run(thumbnail, now(), id)
+  return true
+}
+
+// ============================================================
+// 资产 DAO（GLB/OBJ 源文件元数据；文件本体存于 ASSETS_DIR）
+// ============================================================
+/** 新增资产行（字符串化字段做合法性兜底），id 由调用方生成（shortId('a_')） */
+export function createAsset({ id, model_id, kind, name, ext, mime, size }) {
+  db.prepare(
+    'INSERT INTO assets (id, model_id, kind, name, ext, mime, size, created_at) VALUES (?,?,?,?,?,?,?,?)'
+  ).run(id, model_id, kind, name, ext, mime ?? null, size, now())
+  return getAsset(id)
+}
+
+export function getAsset(assetId) {
+  return db.prepare('SELECT * FROM assets WHERE id = ?').get(assetId) || null
+}
+
+/** 列出一个模型下全部资产（按 created_at 倒序） */
+export function listAssets(modelId) {
+  return db.prepare('SELECT * FROM assets WHERE model_id = ? ORDER BY created_at DESC').all(modelId)
+}
+
+/** 资产文件绝对路径（供读写文件/清理用），禁止本层直接拼字符串 */
+export function assetFilePath(assetId, ext) {
+  return join(ASSETS_DIR, `${assetId}.${ext}`)
+}
+
+/**
+ * 删除某模型全部资产行，并返回每个被删资产的 [{id, ext}]（文件 unlink 由调用方做，db 不碰 fs）。
+ */
+export function deleteModelAssets(modelId) {
+  const rows = db.prepare('SELECT id, ext FROM assets WHERE model_id = ?').all(modelId)
+  db.prepare('DELETE FROM assets WHERE model_id = ?').run(modelId)
+  return rows.map((r) => ({ id: r.id, ext: r.ext }))
+}
+
+/** 删除单个资产行（文件清理由调用方做） */
+export function deleteAsset(assetId) {
+  db.prepare('DELETE FROM assets WHERE id = ?').run(assetId)
   return true
 }
 
@@ -270,7 +325,8 @@ export function listVersions(modelId) {
 }
 
 /**
- * 版本推进事务：插入新版本 + 更新会话 active_version_id + 更新模型 current_version_id
+ * 版本推进事务：插入新版本 + 更新模型 current_version_id；sessionId 可空（不传会话时不更新 sessions，
+ * 用于导入资产 / 模板应用等非对话驱动的批量落版本）。
  * 用于 agent 回合内的每次变更动作（parent = 会话 active 或上一步产生的版本）。
  */
 export function advanceVersion(modelId, sessionId, { parentId, snapshot, action, label = '' }) {
@@ -280,7 +336,9 @@ export function advanceVersion(modelId, sessionId, { parentId, snapshot, action,
     db.prepare('INSERT INTO versions (id, model_id, parent_id, snapshot, action, label, created_at) VALUES (?,?,?,?,?,?,?)').run(
       versionId, modelId, parentId, JSON.stringify(snapshot), JSON.stringify(action), label, t
     )
-    db.prepare('UPDATE sessions SET active_version_id = ?, updated_at = ? WHERE id = ?').run(versionId, t, sessionId)
+    if (sessionId) {
+      db.prepare('UPDATE sessions SET active_version_id = ?, updated_at = ? WHERE id = ?').run(versionId, t, sessionId)
+    }
     db.prepare('UPDATE models SET current_version_id = ?, updated_at = ? WHERE id = ?').run(versionId, t, modelId)
   })
   tx()
