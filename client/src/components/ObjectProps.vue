@@ -8,6 +8,7 @@ import { computed, ref } from 'vue'
 import { store, notify } from '../stores'
 import { api } from '../api'
 import Icon from './Icon.vue'
+import Modal from './Modal.vue'
 
 const emit = defineEmits(['updated'])
 
@@ -180,6 +181,81 @@ async function removeTexture() {
     editing.value = false
   }
 }
+
+// ============================================================
+// 预设材质贴图库（内置索引 + 运行时按需下载，契约 §2.1b）
+// ============================================================
+// 分类 tabs：key 为后端逻辑分类，label 为中文显示（与 preset-textures.mjs CATEGORIES 对齐）
+const PRESET_CATEGORIES = [
+  { key: 'wood', label: '木材' },
+  { key: 'metal', label: '金属' },
+  { key: 'stone', label: '石材' },
+  { key: 'concrete', label: '混凝土' },
+  { key: 'brick', label: '砖块' },
+  { key: 'ground', label: '地面' },
+  { key: 'fabric', label: '布料' },
+  { key: 'organic', label: '有机' },
+]
+const presetOpen = ref(false)
+const presetCategory = ref('wood')
+const presetTextures = ref([]) // [{assetId,name,previewUrl}]
+const presetLoading = ref(false)
+const presetLaunched = ref(new Set()) // 本会话内已拉取过的分类（防重复请求）
+const presetApplying = ref(null) // 正在应用的 assetId（防连点）
+
+/** 打开弹层：初始化分类 + 拉首分类 */
+async function openPreset() {
+  presetOpen.value = true
+  await loadPresetCategory('wood', true)
+}
+
+/** 切换分类：防抖去重拉取一次并缓存本会话 */
+async function switchPresetCategory() {
+  await loadPresetCategory(presetCategory.value, false)
+}
+
+/** 拉取某分类列表；force 时忽略本会话缓存（首次/重试用） */
+async function loadPresetCategory(cat, force) {
+  if (presetLoading.value) return
+  if (!force && presetLaunched.value.has(cat)) return // 会话内已缓存，不重复请求
+  presetLoading.value = true
+  presetLaunched.value.add(cat)
+  try {
+    const res = await api.presets.list(cat)
+    presetTextures.value = Array.isArray(res.textures) ? res.textures : []
+  } catch (e) {
+    // 外网不可达/服务端错误：清空并提示（前端无法区分「无法连接 ambientCG」与其它，统一友好提示）
+    presetTextures.value = []
+    notify('error', e.message || '预设贴图列表加载失败')
+  } finally {
+    presetLoading.value = false
+  }
+}
+
+/** 点击某项：下载预设贴图 → 应用到选中物体（复用 obj.modify 全量材质逻辑） */
+async function applyPresetTexture(item) {
+  const obj = selected.value
+  const mId = modelId.value
+  if (!obj || !mId || !item) return
+  if (presetApplying.value || editing.value) return
+  presetApplying.value = item.assetId
+  try {
+    // 1) 后端下载并落库为本地 texture 资产（不落版本）
+    const res = await api.presets.download(mId, item.assetId)
+    const assetId = res.asset && res.asset.id
+    if (!assetId) throw new Error('预设贴图下载未返回 assetId')
+    // 2) obj.modify 应用到材质（全量带当前材质，保留 map 引用）
+    const material = { ...(obj.material || {}), map: { assetId } }
+    const actRes = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, material } })
+    emit('updated', actRes.version && actRes.version.id)
+    presetOpen.value = false
+    notify('success', '已下载并应用贴图 ' + (item.name || item.assetId))
+  } catch (e2) {
+    notify('error', e2.message || '预设贴图应用失败')
+  } finally {
+    presetApplying.value = null
+  }
+}
 </script>
 
 <template>
@@ -320,6 +396,13 @@ async function removeTexture() {
                   <span class="mono prop-num">已设置</span>
                   <button class="btn btn-ghost prop-btn" :disabled="editing" @click="removeTexture">移除</button>
                 </template>
+                <button
+                  class="btn btn-ghost prop-btn"
+                  :disabled="editing || presetApplying"
+                  @click="openPreset"
+                >
+                  从预设库选择…
+                </button>
               </span>
             </div>
             <!-- 隐藏贴图文件选择：.png/.jpg/.jpeg/.webp -->
@@ -393,6 +476,50 @@ async function removeTexture() {
       <p>未选中物体。</p>
       <p class="muted">在左侧场景树中点击物体查看其属性。</p>
     </div>
+
+    <!-- 预设材质贴图库弹层：分类 tabs + 缩略图网格，点击即下载并应用 -->
+    <Modal
+      title="从预设库选择贴图"
+      :open="presetOpen"
+      width="480px"
+      @confirm="presetOpen = false"
+      @cancel="presetOpen = false"
+    >
+      <div class="preset-body">
+        <div class="preset-tabs">
+          <button
+            v-for="c in PRESET_CATEGORIES"
+            :key="c.key"
+            class="preset-tab"
+            :class="{ active: presetCategory === c.key }"
+            :disabled="presetLoading"
+            @click="presetCategory = c.key; switchPresetCategory()"
+          >
+            {{ c.label }}
+          </button>
+        </div>
+
+        <div v-if="presetLoading" class="preset-state">加载中…</div>
+        <div v-else-if="!presetTextures.length" class="preset-state">
+          暂无该分类资产，或无法连接 ambientCG（请检查网络）。
+        </div>
+        <div v-else class="preset-grid">
+          <button
+            v-for="t in presetTextures"
+            :key="t.assetId"
+            class="preset-card"
+            :class="{ loading: presetApplying === t.assetId }"
+            :disabled="presetApplying !== null"
+            :title="t.name"
+            @click="applyPresetTexture(t)"
+          >
+            <img v-if="t.previewUrl" :src="t.previewUrl" :alt="t.name" class="preset-thumb" />
+            <span v-else class="preset-thumb empty">无预览</span>
+            <span class="preset-name">{{ t.name }}</span>
+          </button>
+        </div>
+      </div>
+    </Modal>
   </div>
 </template>
 
@@ -580,5 +707,90 @@ async function removeTexture() {
 }
 .props-empty p {
   margin: 0 0 var(--sp-2);
+}
+
+/* 预设材质贴图库弹层 */
+.preset-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.preset-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+.preset-tab {
+  padding: 4px 10px;
+  font-size: var(--fs-12);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-full);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: var(--tr-hover);
+}
+.preset-tab:hover {
+  border-color: var(--border-active);
+  color: var(--text-primary);
+}
+.preset-tab.active {
+  border-color: var(--border-active);
+  background: var(--alpha-cyan-15);
+  color: var(--accent);
+}
+.preset-state {
+  color: var(--text-muted);
+  font-size: var(--fs-13);
+  padding: var(--sp-4) 0;
+  text-align: center;
+}
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--sp-2);
+  max-height: 320px;
+  overflow-y: auto;
+}
+.preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  background: var(--bg-card);
+  cursor: pointer;
+  transition: var(--tr-hover);
+}
+.preset-card:hover {
+  border-color: var(--border-active);
+}
+.preset-card.loading {
+  opacity: 0.6;
+  cursor: wait;
+}
+.preset-thumb {
+  width: 100%;
+  height: 64px;
+  object-fit: cover;
+  border-radius: var(--r-sm);
+  background: var(--bg-input);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.preset-thumb.empty {
+  color: var(--text-muted);
+  font-size: var(--fs-11);
+}
+.preset-name {
+  font-size: var(--fs-11);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
 }
 </style>

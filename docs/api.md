@@ -39,6 +39,22 @@ model 对象：`{id,name,description,thumbnail,current_version_id,created_at,upd
 - 上传逻辑：校验模型存在(404)、body 非空(400)、Content-Type 可推断(415)；写入 `server/data/assets/<shortId('a_')>.<ext>`；`db.createAsset`；随后读当前快照 `apply(scene.import_asset)`，成功则 `db.advanceVersion(modelId, null, ...)`，失败则回滚已写文件+已插行并返回 400。
 - 模板应用：`paramsSchema` 每键带 `type: number|string|hex`；动作 params 中 `{{key}}` 取 `overrides[key]` 或 `paramsSchema[key].default`，缺失返回 `缺少模板参数 xxx`；type=number 用 `Number()`，hex/string 原样。逐条 `apply(snapshotCopy, action)`，**失败即中止**，返回 `{message, appliedVersionCount, errorAction}`。
 
+## 2.1b 预设材质贴图库（内置索引 + 运行时按需下载）
+
+| 方法 | 路径 | 请求体 | 响应 |
+|---|---|---|---|
+| GET | /api/preset-textures?category=wood | — | `{category, textures:[{assetId,name,previewUrl}]}`；未知 category 返回 400 `{error}` |
+| POST | /api/models/:id/preset-textures/:assetId | — | `201 {asset}`（kind=texture，不落版本）；模型不存在 404；assetId 非最近列表中出现过 400；下载失败（ambientCG 不可达等）400 `{error}` |
+
+- **数据源**：ambientCG（CC0 免署名，公开 API 无需 key）。仓库内只内置「分类 + 资产名 + 来源」索引，贴图二进制不在仓库，**首次点击时按需下载**为本地 texture 资产，之后离线复用。
+- **列表接口**（服务端封装在 `server/src/preset-textures.mjs`，全部外网 URL/字段集中在此，index.mjs 不散落硬编码）：
+  - `GET https://ambientcg.com/api/v2/full_json?category=<category>&limit=<n>` → `{numberOfResults, foundAssets:[{assetId, displayName, displayCategory, dataTypeName, previewImage}]}`，只保留 `dataTypeName==='Material'`。
+  - 缓存：内存 Map 按分类缓存，TTL 6h，命中后不再打外网。
+- **下载接口**：取 `previewImage['1024-PNG']`（免 zip 的 albedo/color 单通道 PNG 直链），`fetch` 跟随重定向下载字节，校验 content-type 含 `image/png` 且非空。
+- **分类映射**（逻辑分类 → ambientCG 实际分类）：`wood→Wood, metal→Metal, stone→Rock, concrete→Concrete, brick→Bricks, ground→Ground, fabric→Fabric, organic→Foliage`。ambientCG 无 `stone/brick/organic` 同名分类，已映射到实际存在的分类。
+- **安全**：`POST` 前用 `isKnownAsset(assetId)` 校验 assetId 必须是**最近一次缓存列表中出现过的**，避免任意 slug 触发下载。
+- **不落版本**：贴图非场景物体，与现有 texture 上传语义一致；应用由前端 `obj.modify`（`material.map={assetId}`）完成，走 §2.2 通用动作通道。
+
 ## 2.2 通用动作执行（实时属性编辑落版本通道）
 
 | 方法 | 路径 | 请求体 | 响应 |

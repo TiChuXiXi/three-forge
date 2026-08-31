@@ -13,6 +13,7 @@ import { chat, useDsh, AgentError } from './agent.mjs'
 import { chatDsh } from './agent-dsh.mjs'
 import * as dshWorker from './dsh-worker-client.mjs'
 import { testLlm, LlmError } from './llm.mjs'
+import * as presetTexture from './preset-textures.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT) || 8787
@@ -350,6 +351,59 @@ app.post('/api/models/:id/templates/:templateId/apply', (req, res) => {
   }
   res.json({ finalVersionId: lastVersionId, versions })
 })
+
+// ============================================================
+// §2.1b 预设材质贴图库（内置索引 + 运行时从 ambientCG 按需下载）
+// ============================================================
+// 列表：校验 category 合法（否则 400）→ 返回 {category, textures:[{assetId,name,previewUrl}]}
+// 来自 preset-textures 的缓存/API；命中缓存不打外网。
+app.get('/api/preset-textures', ah(async (req, res) => {
+  const category = typeof req.query.category === 'string' ? req.query.category.trim() : ''
+  if (!presetTexture.isValidCategory(category)) {
+    throw biz('未知分类，可选: ' + Object.keys(presetTexture.CATEGORIES).join('/'), 400)
+  }
+  const textures = await presetTexture.listByCategory(category)
+  // 暴露给前端的字段：assetId/name/previewUrl（pngUrl 是下载直链，仅供服务端用，不外泄）
+  res.json({ category, textures: textures.map((t) => ({ assetId: t.assetId, name: t.name, previewUrl: t.previewUrl })) })
+}))
+
+// 下载并落库：校验模型存在(404)、assetId 必须是最近一次缓存列表中出现过的（防任意 slug 触发下载）；
+// 调 downloadPng 取 PNG 直链 → 写 server/data/assets/<shortId('a_')>.png → db.createAsset(kind='texture')
+// → 201 {asset}。不落版本（贴图非场景物体，与现有 texture 上传语义一致，应用由前端 obj.modify 完成）。
+app.post('/api/models/:id/preset-textures/:assetId', ah(async (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+  const assetId = req.params.assetId
+  if (!presetTexture.isKnownAsset(assetId)) throw biz('未知预设贴图资产，请先刷新对应分类', 400)
+
+  // 下载 PNG 单文件（免 zip；失败抛中文错误，连不上 ambientCG 归一为 400）
+  let downloaded
+  try {
+    downloaded = await presetTexture.downloadPng(assetId)
+  } catch (err) {
+    throw biz(err.message || '预设贴图下载失败', 400)
+  }
+
+  const name = (() => {
+    const known = presetTexture.getKnownAsset(assetId)
+    return (known && known.name) || assetId
+  })()
+
+  const assetId2 = db.shortId('a_')
+  const ext = 'png'
+  const filePath = db.assetFilePath(assetId2, ext)
+  writeFileSync(filePath, downloaded.buffer)
+  const asset = db.createAsset({
+    id: assetId2,
+    model_id: model.id,
+    kind: 'texture',
+    name,
+    ext,
+    mime: downloaded.mime || 'image/png',
+    size: downloaded.buffer.length,
+  })
+  res.status(201).json({ asset })
+}))
 
 // ============================================================
 // §2.2 通用动作执行（实时属性编辑的落版本通道；非对话路径，sessionId=null）

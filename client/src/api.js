@@ -167,6 +167,24 @@ const templates = {
     request(`/models/${modelId}/templates/${templateId}/apply`, { method: 'POST', body: { overrides } }),
 }
 
+/* ---------- 预设材质贴图库（内置索引 + 运行时按需下载，契约 §2.1b） ---------- */
+const presets = {
+  /**
+   * 拉取指定分类的预设贴图列表（含缩略图预览 url）。
+   * @param {string} category 逻辑分类（wood/metal/stone/concrete/brick/ground/fabric/organic）
+   * @returns {Promise<{category, textures:[{assetId,name,previewUrl}]}>}
+   */
+  list: (category) => request(`/preset-textures?category=${encodeURIComponent(category)}`),
+  /**
+   * 从 preset 库下载某贴图为本地 texture 资产（后端落库，不落版本）。
+   * @param {string} modelId 模型 id
+   * @param {string} assetId 预设资产 id（须为最近一次列表中出现过的）
+   * @returns {Promise<{asset}>}
+   */
+  download: (modelId, assetId) =>
+    request(`/models/${modelId}/preset-textures/${assetId}`, { method: 'POST' }),
+}
+
 /* ---------- 通用动作执行（实时属性编辑落版本通道，契约 §2.2） ---------- */
 const actions = {
   /**
@@ -177,7 +195,7 @@ const actions = {
   execute: (modelId, action) => request(`/models/${modelId}/actions`, { method: 'POST', body: { action } }),
 }
 
-// 现有 api 导出风格：models/sessions/messages/settings/versions + 新增 assets/templates
-export const api = { models, sessions, messages, settings, versions, assets, templates, actions }
+// 现有 api 导出风格：models/sessions/messages/settings/versions + 新增 assets/templates/presets
+export const api = { models, sessions, messages, settings, versions, assets, templates, actions, presets }
 
 export default api
