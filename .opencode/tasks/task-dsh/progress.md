@@ -24,7 +24,7 @@
 - 完成: MCP 联网检索可插拔接入全链路（调研 → 方案 → 后端实现 → 前端面板 → 真实 DSH 全链路验证）。
 - 覆盖文件: 后端 `server/src/db.mjs`（settings 新增 `mcp_servers` + `getSetting`/`setSetting`）、`server/src/index.mjs`（`/api/settings` 读写 mcp_servers + env/headers 打码还原 + 校验）、`server/src/dsh-runtime.mjs`（boot 按 enabled 动态挂 dsh-mcp-client patch + restrict 动态并入 mcp__ 名）；前端 `client/src/views/SettingsView.vue`（MCP 服务器管理面板）。
 - 验证: API 层（写配置/打码还原/400 校验）+ 真实 DSH 全链路（lean boot 挂 mcp-client、`mcp__web-search-doubao__web_search` 注册、restrict 白名单含 mcp__；enabled=false 后工具下线）。
-- 注意/待办: 用户真机需真实 DOUBAO_API_KEY + command 用 node 本地入口（Windows 不能用 npx）；真实 web_search 联网调用（需有效 key）未测；worker 隔离仍遗留。
+- 注意/待办: 用户真机需真实 DOUBAO_API_KEY + command 用 node 本地入口（Windows 不能用 npx）；真实 web_search 联网调用已实测成功（真实 key，latency ~1.2s，返回火山引擎结果）；worker 隔离仍遗留。
 
 ### 2026-08-29
 - 完成: DSH 接入全链路（调研→spike→第一阶段→lean→snapshot→HTTP验证）；前端四项交互修复。用户确认 DSH 记忆能力较原始 LLM 明显提升。
