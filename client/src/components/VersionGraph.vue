@@ -18,6 +18,7 @@ const busy = ref(false)
 const scrollRef = ref(null)
 const canLeft = ref(false)
 const canRight = ref(false)
+const userAtEnd = ref(true) // 用户滚动位置是否停留在最右端（由滚动事件维护；供「播放跟进」判断插入前的停留位置）
 const SCROLL_STEP = 240
 
 // 版本节点（升序）+ 分支元数据
@@ -48,6 +49,7 @@ const nodes = computed(() => {
       parentNo: v.parent_id ? noOf[v.parent_id] : null,
       isRoot: !v.parent_id,
       isCurrent: store.currentModel && v.id === store.currentModel.current_version_id,
+      isPlaying: !!store.playingVersionId && v.id === store.playingVersionId,
       branchNo: idx !== undefined && idx > 0 ? idx : null, // 0 主线延续不标；>0 为「分支 n」
     }
   })
@@ -179,12 +181,16 @@ async function onBranch() {
 }
 
 /* ---------- 水平滚动控制 ---------- */
+// 注意：userAtEnd 在此一并维护，反映「最近一次滚动」时的停留位置。
+// 版本插入会使 scrollWidth 变宽，导致当前 scrollLeft 相对不再位于最右端；
+// 因此插入节点的「播放跟进」逻辑必须在调用本函数（重算 userAtEnd）之前读取 userAtEnd。
 async function updateScrollState() {
   await nextTick()
   const el = scrollRef.value
   if (!el) return
   canLeft.value = el.scrollLeft > 2
   canRight.value = el.scrollLeft < el.scrollWidth - el.clientWidth - 2
+  userAtEnd.value = el.scrollLeft + el.clientWidth >= el.scrollWidth - 4
 }
 function scrollLeft() {
   const el = scrollRef.value
@@ -195,14 +201,46 @@ function scrollRight() {
   if (el) el.scrollBy({ left: SCROLL_STEP, behavior: 'smooth' })
 }
 
+/* 自动跟进滚动（打磨）：记录上一帧版本列表状态，用于判断「是否新增了位于最右端的新节点」 */
+let prevVersionCount = 0
+let prevMaxCreatedAt = 0
+
 watch(
   () => store.versionList,
-  async () => {
+  async (list) => {
+    // 先读取「插入前」的用户停留位置（由最近一次滚动事件维护），再调用 updateScrollState 重算当前滚动状态
+    const wasAtEnd = userAtEnd.value
     await updateScrollState()
+
+    // 版本图自动跟进：当列表「新增了位于最右端的新版本节点」、且用户插入前正停留在最右端时，平滑滚动到最右，
+    // 让新节点一出现即被看到（配合播放中实时插节点，版本时间线随回合推进即时展开到最新）。
+    // 取舍说明：
+    //  · 若用户正手动滚动查看历史（插入前未停留在最右端），本回合不强制跟随、不打断浏览；
+    //  · 冷启动首屏加载（prevVersionCount===0，即从空到有版本）也不跟随，避免打开即跳到最右；
+    //  · 待下次再新增最右节点且用户回到最右端时才继续跟随。
+    const count = list.length
+    const maxAt = count
+      ? list.reduce((m, v) => (v.created_at > m.created_at ? v : m), list[0])
+      : null
+    const prevCount = prevVersionCount
+    const prevMax = prevMaxCreatedAt
+    prevVersionCount = count
+    prevMaxCreatedAt = maxAt ? maxAt.created_at : 0
+
+    const gainedRightmost = prevCount > 0 && count > prevCount && maxAt && maxAt.created_at > prevMax
+    if (gainedRightmost && wasAtEnd) {
+      const el = scrollRef.value
+      if (el) el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' })
+    }
   }
 )
 onMounted(async () => {
   await updateScrollState()
+  // 记录初始版本列表状态，供自动跟进基于真实初始值比较「新增最右节点」
+  prevVersionCount = store.versionList.length
+  prevMaxCreatedAt = store.versionList.length
+    ? store.versionList.reduce((m, v) => (v.created_at > m.created_at ? v : m), store.versionList[0]).created_at
+    : 0
 })
 </script>
 
@@ -248,7 +286,7 @@ onMounted(async () => {
             <div v-if="idx > 0" class="vg-link" aria-hidden="true"></div>
             <div
               class="vg-node"
-              :class="{ current: n.isCurrent, selected: selectedVersion && selectedVersion.id === n.id, root: n.isRoot }"
+              :class="{ current: n.isCurrent, selected: selectedVersion && selectedVersion.id === n.id, root: n.isRoot, playing: n.isPlaying }"
               :title="nodeTitle(n)"
               @click="selectNode(n)"
               @dblclick="onInspectNode(n)"
@@ -437,6 +475,21 @@ onMounted(async () => {
 .vg-node.selected .vg-dot {
   border-color: var(--c-magenta);
   box-shadow: 0 0 0 2px var(--alpha-cyan-12);
+}
+
+/* 播放中节点：半透明青色 + 呼吸描边（与 .current 的实心青色+发光区分：半透、空心、脉冲） */
+.vg-node.playing .vg-dot {
+  background: var(--alpha-cyan-12);
+  border-color: var(--c-cyan);
+  box-shadow: 0 0 0 2px var(--alpha-cyan-15), 0 0 8px var(--alpha-cyan-8d);
+  animation: vg-playing-pulse 1.2s var(--ease) infinite;
+}
+.vg-node.playing .vg-no {
+  color: var(--c-cyan-soft);
+}
+@keyframes vg-playing-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 
 .vg-no {

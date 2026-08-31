@@ -8,7 +8,7 @@
 -->
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { store, notify, versionNo, opLabel, fmtTime } from '../stores'
+import { store, notify, versionNo, opLabel, fmtTime, syncVersionNo } from '../stores'
 import { api } from '../api'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
@@ -58,7 +58,7 @@ async function loadSessionData(session) {
     ])
     store.messages = msgs
     store.versionList = versions
-    syncVersions()
+    syncVersionNo()
 
     // 会话指向版本 → 加载对应快照（回退：模型当前版本）
     let vid = session.active_version_id || store.currentModel.current_version_id
@@ -190,6 +190,12 @@ async function sendMessage() {
           store.sceneSnapshot = step.snapshot
           store.snapshotVersionId = step.versionId || store.snapshotVersionId
         }
+        // 版本图实时插节点 + 播放高亮：仅「产生了新版本」的变更类 step（op 存在且非 snapshot）才落节点；
+        // 查询类 / 无 versionId 的 step 不插入，避免把非变更步骤误当新版本。
+        if (step.op && step.op !== 'snapshot' && step.versionId) {
+          store.playingVersionId = step.versionId
+          await insertVersionNodeForStep(step.versionId)
+        }
         // 生成变更/查询类可视化卡片（snapshot 回显类不重复展示）
         if (step.op && step.op !== 'snapshot') {
           pushVisual({
@@ -226,6 +232,7 @@ async function sendMessage() {
     pushVisual({ role: 'error', content: e.message, transient: true })
     store.chatStatus = ''
   } finally {
+    store.playingVersionId = null // 覆盖所有退出路径（正常/停止/异常/res.error 提前返回）清理播放高亮
     store.chatRunning = false
     setTimeout(() => {
       if (store.chatStatus !== '') store.chatStatus = ''
@@ -259,7 +266,7 @@ async function refreshAfterChat(res) {
     store.messages = msgs
     store.versionList = versions
     store.models = modelsList
-    syncVersions()
+    syncVersionNo()
 
     // 3) 重新拉取当前模型快照（不可变整体替换），确保 3D 视口 / 场景树 / 版本图同步
     //    目标版本：会话当前指向优先，回退到模型当前版本 / 会话内当前操作版本
@@ -281,15 +288,28 @@ async function refreshAfterChat(res) {
   }
 }
 
-function syncVersions() {
-  // 由各调用点导入的同步函数——这里内联实现
-  const map = {}
-  ;[...store.versionList]
-    .sort((a, b) => a.created_at - b.created_at)
-    .forEach((v, i) => {
-      map[v.id] = i + 1
-    })
-  store.versionNoMap = map
+// 播放中对变更类 step 实时插入版本节点到版本时间线（不等回合末 refreshAfterChat 才统一刷新）。
+// 去重：本回合若该版本已插入（或刷新后已存在）则跳过；只插入「产生了新版本」的变更 step。
+// 取数用 api.versions.get 拿完整元数据，但仅投射版本图节点所需字段，保持与列表接口返回结构一致（不带全量 snapshot）。
+// 序号映射复用 stores.syncVersionNo（与 loadSessionData / refreshAfterChat 同一实现，避免漂移）。
+async function insertVersionNodeForStep(vid) {
+  if (!vid || store.versionList.some((v) => v.id === vid)) return
+  try {
+    const v = await api.versions.get(store.currentModel.id, vid)
+    if (!v || !v.id) return
+    const node = {
+      id: v.id,
+      parent_id: v.parent_id,
+      label: v.label || '',
+      action: v.action,
+      created_at: v.created_at,
+    }
+    // 按 created_at 升序插入（整体替换触发 store 响应）
+    store.versionList = [...store.versionList, node].sort((a, b) => a.created_at - b.created_at)
+    syncVersionNo()
+  } catch (e) {
+    // 拉取失败不阻塞播放；回合末 refreshAfterChat 会全量补齐
+  }
 }
 
 function onStop() {

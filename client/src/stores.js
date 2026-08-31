@@ -23,6 +23,7 @@ export const store = reactive({
   activeVersionId: null, // 会话/模型当前操作版本
   versionList: [], // [{id, parent_id, label, action, created_at}] 升序
   versionNoMap: {}, // versionId -> 序号 n（渲染 vN 用）
+  playingVersionId: null, // 播放中正在落定的版本节点 id（版本图高亮；播放结束/异常统一置 null）
   selectedObjectId: null,
   touchedId: null, // AI 正在操作的目标物体 id（青色脉冲）
 
