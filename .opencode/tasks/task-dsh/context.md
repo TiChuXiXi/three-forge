@@ -21,9 +21,9 @@
 - 设置持久化：`server/src/db.mjs` settings 白名单新增 `agent_mode`（默认 `llm`）。
 - 认证：DSH 用项目 `settings`（`server/src/llm.mjs llmConfig()`）注入 `DEEPSEEK_API_KEY/BASE_URL`，不依赖 `~/.dsh` 凭据。
 
-### 前端（DSH 相关的，均已落地/无需改动）
+### 前端（DSH 相关的，2026-08-31 全部落地，任务完结）
 - 交互修复：`client/src/App.vue` / `EditorView.vue` / `SettingsView.vue` / `ChatPanel.vue` / `VersionGraph.vue` / `Icon.vue`。
-- `ChatPanel.vue` 已支持 `if(step.snapshot)` 逐步更新场景、`refreshAfterChat` 刷新 versionList（DSH 多版本播放无需再改）。
+- `ChatPanel.vue` 支持 `if(step.snapshot)` 逐步更新场景 + **版本图实时插节点**（`insertVersionNodeForStep`：变更类 step 按 id 去重、`api.versions.get` 取元数据升序插入 versionList、统一走 `stores.syncVersionNo`）；`store.playingVersionId` 播放游标驱动 VersionGraph 节点「播放中」高亮与自动跟进滚动。`refreshAfterChat` 仍全量刷新兜底一致性。
 
 ## 核心逻辑摘要
 
@@ -48,3 +48,4 @@
 | 2026-08-29 | lean 最小底座替代完整 dsh-base（340ms vs 2038ms，system prompt 396 vs 4162 字符） | 减无关 prose 与启动/单步开销；boot 失败回退 dsh-base 兜底 |
 | 2026-08-29 | 可插拔 MCP 联网检索：settings 表存 `mcp_servers` JSON + boot 时按 `enabled` 动态生成 dsh-mcp-client patch + restrict 白名单动态并入 `mcp__` 工具名；改配置重启后端生效（boot 单例，不做热插拔） | 满足"随时下线/更换上线新 MCP"；与 llm 配置/凭据同源、受 gitignore 保护；restrict 仅精确名命中，需 `ctx.tools.view()` 动态枚举已挂 mcp__ 名 |
 | 2026-08-29 | DSH worker 隔离：常驻 `fork` 子进程（`dsh-worker.mjs`）跑 `ensureRuntime/createSceneAgent/runTurn`，主进程经 IPC（dsh-worker-client）收结果；`sceneStates` 归子进程私有；SQLite 各进程各开连接（WAL + timeout 抗写竞争）；JSONL 由主进程周期清理旧目录 | DSH 的 `boot()` 是纯函数可在任意 Node 上下文跑；把 ctx 常驻基线 + agent 运行移出主进程；DSH seam 无删除接口，旧 turn 目录靠外部清理。第一版保留 step 全量 snapshot 经 IPC（前端播放依赖），体积后续再裁剪 |
+| 2026-08-31 | 版本图实时插节点采用纯前端方案：播放中变更类 step 经 `api.versions.get` 取元数据按 created_at 升序插入 versionList + `playingVersionId` 游标高亮 + VersionGraph 按「新增最右节点且用户在最右端」自动跟进滚动 | 不改后端 step 契约；后端 `listVersions` 已 `ORDER BY created_at ASC`（INTEGER），`syncVersionNo`（不自排序）无序号回归；播放结束统一清理游标保证与全量刷新一致 |

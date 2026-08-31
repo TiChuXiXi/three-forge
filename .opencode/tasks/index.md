@@ -7,7 +7,8 @@
 
 | 任务ID | 模块 | 状态 | 关联分支 | 最后更新 | 上下文入口 |
 |--------|------|------|---------|---------|-----------|
-| task-dsh | DSH Agent Harness 接入 | 进行中 | main | 2026-08-29 | tasks/task-dsh/context.md |
+| task-dsh | DSH Agent Harness 接入 | ✅ 已完成（9/9） | main | 2026-08-31 | tasks/task-dsh/context.md |
+| task-imports | 模型导入 & 材质增强（GLB/OBJ 导入 → 材质贴图/实时属性） | 待开始（规划中） | main | 2026-08-31 | tasks/task-imports/context.md |
 
 ## 快速查找规则
 
@@ -22,5 +23,6 @@
 | 后端服务 | `server/src/` | main |
 | 前端应用 | `client/src/` | main |
 | 动作解释器 | `server/src/actions.mjs` | main |
+| 场景重建/导入 | `client/src/three/rebuild.js` | main |
 | 验证脚本 | `scripts/` | main |
 | 文档 | `docs/` | main |

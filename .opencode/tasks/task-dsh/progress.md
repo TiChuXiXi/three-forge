@@ -2,8 +2,8 @@
 
 ## 当前状态
 
-- **状态**: 进行中（第一+二+三阶段已完成：DSH 接入全链路 + 可插拔 MCP 联网检索 + DSH worker 隔离；前端版本图打磨遗留）
-- **最后操作日期**: 2026-08-29
+- **状态**: 已完成（清单 9/9 全部完成；最后一遗留项「前端版本图实时插节点」已于 2026-08-31 落地）
+- **最后操作日期**: 2026-08-31
 
 ## 任务清单
 
@@ -16,31 +16,16 @@
 - [x] 前端四项交互修复（返回按钮/操作指引、版本图横向时间线+双击预览、输入框美化、对话后工作区刷新）
 - [x] MCP 联网检索接入（痛点③；可插拔：settings 存 mcp_servers JSON + boot 时按 enabled 动态挂 dsh-mcp-client + restrict 白名单动态并入 mcp__ 工具 + 前端管理面板；enabled 上线/下线均实测通过）
 - [x] worker 隔离（常驻 fork 子进程跑 DSH boot+agent，主进程 IPC 收结果；含新增 dsh-chat/dsh-worker/dsh-worker-client 模块 + restrict 兑底修复 + DSH JSONL 周期清理 + db timeout；真实建模在子进程完成并落地版本 DAG）
-- [ ] 前端多版本播放进一步打磨（版本图实时插节点，当前回合后统一刷新）
+- [x] 前端多版本播放进一步打磨（版本图实时插节点 + 播放中高亮 + 自动跟进滚动；不再回合后统一刷新）
 
 ## 本次会话摘要
 
-### 2026-08-29（三）：DSH worker 隔离
-- 完成: DSH boot/agent 运行隔离到常驻子进程（fork `dsh-worker.mjs`），主进程经 IPC 收结果，降主进程内存压力；并修 `createSceneAgent` 的 restrict 未兑底分支 + 主进程周期清理 DSH 会话 JSONL + db 连接 timeout。
-- 覆盖文件: 新增 `server/src/dsh-chat.mjs`（runDshChat 编排）、`dsh-worker.mjs`（子进程入口）、`dsh-worker-client.mjs`（主进程 worker 客户端 + IPC multiplexing/超时/崩溃重建/错误还原）；改 `dsh-runtime.mjs`（restrict 兑底）、`agent-dsh.mjs`（chatDsh 代理化）、`db.mjs`（timeout）、`index.mjs`（worker 生命周期 + JSONL 清理）。
-- 验证: 主进程仅 57MB、worker 子进程 80MB（独立 PID，父=主进程）；真实 DSH 建模在子进程完成（obj.add → 版本 `v_8fa287efb470` 落库、current_version_id 推进）；fork+ready、ping/pong、校验失败 IPC 错误映射、dispose 重建均通过。
-- 注意: DSH 会话 JSONL 由主进程周期删除旧条目（DSH seam 无删除接口）；子进程 validation 类 `AgentError` 的 code 兜底为 `llm_upstream_error`（不影响 HTTP 映射）；前端版本图打磨仍遗留。
-
-### 2026-08-29（二）：可插拔 MCP 联网检索接入
-- 完成: MCP 联网检索可插拔接入全链路（调研 → 方案 → 后端实现 → 前端面板 → 真实 DSH 全链路验证）。
-- 覆盖文件: 后端 `server/src/db.mjs`（settings 新增 `mcp_servers` + `getSetting`/`setSetting`）、`server/src/index.mjs`（`/api/settings` 读写 mcp_servers + env/headers 打码还原 + 校验）、`server/src/dsh-runtime.mjs`（boot 按 enabled 动态挂 dsh-mcp-client patch + restrict 动态并入 mcp__ 名）；前端 `client/src/views/SettingsView.vue`（MCP 服务器管理面板）。
-- 验证: API 层（写配置/打码还原/400 校验）+ 真实 DSH 全链路（lean boot 挂 mcp-client、`mcp__web-search-doubao__web_search` 注册、restrict 白名单含 mcp__；enabled=false 后工具下线）。
-- 注意/待办: 用户真机需真实 DOUBAO_API_KEY + command 用 node 本地入口（Windows 不能用 npx）；真实 web_search 联网调用已实测成功（真实 key，latency ~1.2s，返回火山引擎结果）。
-
-### 2026-08-29
-- 完成: DSH 接入全链路（调研→spike→第一阶段→lean→snapshot→HTTP验证）；前端四项交互修复。用户确认 DSH 记忆能力较原始 LLM 明显提升。
-- 未完成/阻断: MCP 检索、worker 隔离、前端版本图实时插入（遗留）；DSH 依赖随项目分发需配 DSH_ROOT。
-- 修改的关键文件:
-  - 后端 `server/src/dsh-runtime.mjs`、`dsh-scene-tools.mjs`、`agent-dsh.mjs`、`dsh-boot.cordis.yml`、`dsh-boot.lean.patch.yml`；改 `agent.mjs`(useDsh)、`db.mjs`(agent_mode)、`index.mjs`(路由)。
-  - 前端 `App.vue`、`ChatPanel.vue`、`Icon.vue`、`VersionGraph.vue`、`EditorView.vue`、`SettingsView.vue`。
-  - 临时验证脚本 `server/spike/`（spike.mjs / verify-dsh-agent.mjs / verify-lean-multi.mjs，依赖系统 DSH 路径，未入库）。
-- Git commit: 见本次提交信息（DSH 接入 + 前端交互修复）。
+### 2026-08-31：版本图实时插节点（遗留项收尾，任务完结）
+- 完成: 版本时间线实时插节点——播放变更类 step（op≠snapshot 且有 versionId）时经 `api.versions.get` 取元数据，按 created_at 升序插入 `store.versionList` 并重建序号；序号统一改走 `stores.syncVersionNo()`（删除 ChatPanel 内联 `syncVersions()` 防漂移）。新增 `store.playingVersionId` 播放游标 + 节点「播放中」高亮（半透明青色呼吸脉冲，与 current 实心发光区分）；播放结束/停止/异常统一清理。VersionGraph 自动跟进滚动：仅当「新增最右端节点」且「用户插入前停留最右端」时 smooth 跟随，手动翻历史不打断，冷启动不跳。
+- 修改的文件: `client/src/components/ChatPanel.vue`、`client/src/components/VersionGraph.vue`、`client/src/stores.js`。
+- 验证: `npm run build` 构建通过（40 modules，dist 733KB JS / gzip 211KB，需 danger-full-access 放权跑）；后端 `listVersions` 已 `ORDER BY created_at ASC` 且 created_at 为 INTEGER，故 syncVersionNo（不自排序）无序号回归；BOM 抽查无 EF BB BF。
+- Git commit: **未提交**（工作区 3 文件待 commit）。
 
 ## 后续建议
-- 先做 MCP 检索（痛点③，AI 主动联网扩展知识），再 worker 隔离。
-- DSH 单步耗时 3-20s，可做预热优化（进程启动时 ensureRuntime）与 lean 进一步精简。
+- task-dsh 已完结。下一任务（task-imports：GLB/OBJ 导入 & 参数化品类模板 → 材质贴图上传 & 实时属性编辑）见 `.opencode/tasks/task-imports/context.md`，为低确定性任务，开工前先派 explorer 调研二进制资源与「参数化场景图+快照 JSON」范式的落地方案。
+- 遗留分发问题提醒：DSH 依赖从系统安装根 file-URL 加载（`DSH_ROOT`），未 npm i 进 server，换机/分发需配环境变量或改变加载策略。
