@@ -9,6 +9,8 @@ import { store, notify } from '../stores'
 import { api } from '../api'
 import Icon from './Icon.vue'
 
+const emit = defineEmits(['updated'])
+
 const selected = computed(() => {
   const list = (store.sceneSnapshot && store.sceneSnapshot.objects) || []
   const find = (arr) => {
@@ -57,6 +59,127 @@ const materialColor = computed(() => colorPreview(selected.value && selected.val
 const kindText = computed(() => String((selected.value && selected.value.kind) || ''))
 // GLB/OBJ 资产节点：材质由源文件决定，本面板不渲染材质/参数表单，仅展示来源标识 + 变换
 const isAsset = computed(() => kindText.value === 'glb' || kindText.value === 'obj')
+
+const modelId = computed(() => store.currentModel && store.currentModel.id)
+const materialValue = computed(() => (selected.value && selected.value.material) || {})
+const hasTexture = computed(() => Boolean(materialValue.value.map && materialValue.value.map.assetId))
+
+// 实时编辑目标：非资产（glb/obj）、非 group、非 light，且默认挂 material/params 的普通物体
+const editable = computed(() => {
+  if (!selected.value) return false
+  if (isAsset.value) return false
+  if (kindText.value === 'group') return false
+  if (kindText.value.endsWith('-light')) return false
+  return true
+})
+
+// 请求期间禁用所有实时控件，防连点（快照不可变范式：编辑不是即时预览，response 后整体刷新）
+const editing = ref(false)
+// 贴图上传状态 + 隐藏 file input 引用
+const textureUploading = ref(false)
+const textureFile = ref(null)
+
+/** 数值滑块字段：label/min/max/step/def（roughness/metalness/emissiveIntensity/opacity */ 
+const sliderFields = [
+  { key: 'roughness', label: '粗糙度', min: 0, max: 1, step: 0.01, def: 0.4 },
+  { key: 'metalness', label: '金属度', min: 0, max: 1, step: 0.01, def: 0.2 },
+  { key: 'emissiveIntensity', label: '自发光强度', min: 0, max: 1, step: 0.01, def: 0 },
+  { key: 'opacity', label: '不透明度', min: 0, max: 1, step: 0.01, def: 1 },
+]
+
+/** kind 参数实时编辑字段：只取数值型参数，min/max 用宽松默认（尺寸类 0.01-50/0.1，分段类 1-64/1） */
+const paramEditFields = computed(() => {
+  const p = (selected.value && selected.value.params) || {}
+  const out = []
+  for (const [k, v] of Object.entries(p)) {
+    if (typeof v !== 'number') continue
+    const isSeg = /Segment/i.test(k)
+    out.push({ key: k, min: isSeg ? 1 : 0.01, max: isSeg ? 64 : 50, step: isSeg ? 1 : 0.1 })
+  }
+  return out
+})
+
+/**
+ * 发送材质部分更新。注意服务端 mergeMaterial 以 DEFAULT_MATERIAL 为基做浅合并，
+ * 未带字段会被重置为默认，因此这里把当前材质**全量**带上，仅覆盖改动项（含保留 map 引用）。
+ */
+async function applyMaterialEdit(key, value) {
+  const obj = selected.value
+  const mId = modelId.value
+  if (!obj || !mId) return
+  if (editing.value) return // 忽略 in-flight（或 disabled 控件防连点）
+  editing.value = true
+  try {
+    const material = { ...(obj.material || {}), [key]: value }
+    const res = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, material } })
+    emit('updated', res.version && res.version.id)
+  } catch (e) {
+    notify('error', e.message)
+  } finally {
+    editing.value = false
+  }
+}
+
+/** 发送 kind 参数部分更新（同样全量带当前 params，避免未改字段被重置） */
+async function applyParamEdit(key, value) {
+  const obj = selected.value
+  const mId = modelId.value
+  if (!obj || !mId) return
+  if (editing.value) return
+  editing.value = true
+  try {
+    const params = { ...(obj.params || {}), [key]: value }
+    const res = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, params } })
+    emit('updated', res.version && res.version.id)
+  } catch (e) {
+    notify('error', e.message)
+  } finally {
+    editing.value = false
+  }
+}
+
+/** 贴图上传：上传 texture 资产（后端 infer image/* → texture，不落版本）→ 再 obj.modify 应用到材质 */
+async function onTextureFile(e) {
+  const file = e.target.files && e.target.files[0]
+  e.target.value = '' // 允许重复选择同一文件
+  const obj = selected.value
+  const mId = modelId.value
+  if (!file || !obj || !mId) return
+  textureUploading.value = true
+  try {
+    const name = file.name.replace(/\.[^.]+$/, '') // 去扩展名作资产名
+    const up = await api.assets.upload(mId, file, name)
+    const assetId = up.asset && up.asset.id
+    if (!assetId) throw new Error('贴图上传未返回 assetId')
+    const material = { ...(obj.material || {}), map: { assetId } }
+    const res = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, material } })
+    emit('updated', res.version && res.version.id)
+    notify('success', '贴图已应用')
+  } catch (e2) {
+    notify('error', e2.message)
+  } finally {
+    textureUploading.value = false
+  }
+}
+
+/** 移除贴图：material.map=null（仅当当前物体已设置贴图时出现该按钮） */
+async function removeTexture() {
+  const obj = selected.value
+  const mId = modelId.value
+  if (!obj || !mId) return
+  if (editing.value) return
+  editing.value = true
+  try {
+    const material = { ...(obj.material || {}), map: null }
+    const res = await api.actions.execute(mId, { op: 'obj.modify', params: { id: obj.id, material } })
+    emit('updated', res.version && res.version.id)
+    notify('success', '已移除贴图')
+  } catch (e) {
+    notify('error', e.message)
+  } finally {
+    editing.value = false
+  }
+}
 </script>
 
 <template>
@@ -134,8 +257,83 @@ const isAsset = computed(() => kindText.value === 'glb' || kindText.value === 'o
           </div>
         </div>
 
-        <!-- 材质（资产来源文件决定，隐藏） -->
-        <template v-if="!isAsset && selected.material && !kindText.endsWith('-light')">
+        <!-- 材质实时编辑（非资产/非灯/非 group 的普通物体） -->
+        <template v-if="editable && selected.material">
+          <div class="prop-card">
+            <div class="prop-sec">材质实时编辑</div>
+            <div class="prop-row">
+              <span class="prop-label">颜色</span>
+              <input
+                type="color"
+                class="prop-color"
+                :value="materialValue.color || '#ffffff'"
+                :disabled="editing"
+                @change="applyMaterialEdit('color', $event.target.value)"
+              />
+            </div>
+            <div class="prop-row">
+              <span class="prop-label">自发光</span>
+              <input
+                type="color"
+                class="prop-color"
+                :value="materialValue.emissive || '#000000'"
+                :disabled="editing"
+                @change="applyMaterialEdit('emissive', $event.target.value)"
+              />
+            </div>
+            <div v-for="f in sliderFields" :key="f.key" class="prop-row">
+              <span class="prop-label">{{ f.label }}</span>
+              <span class="prop-range">
+                <input
+                  type="range"
+                  :min="f.min"
+                  :max="f.max"
+                  :step="f.step"
+                  :value="materialValue[f.key] ?? f.def"
+                  :disabled="editing"
+                  @change="applyMaterialEdit(f.key, Number($event.target.value))"
+                />
+                <span class="mono prop-num">{{ (materialValue[f.key] ?? f.def).toFixed(2) }}</span>
+              </span>
+            </div>
+            <div class="prop-row">
+              <span class="prop-label">线框</span>
+              <input
+                type="checkbox"
+                :checked="Boolean(materialValue.wireframe)"
+                :disabled="editing"
+                @change="applyMaterialEdit('wireframe', $event.target.checked)"
+              />
+            </div>
+            <div class="prop-row">
+              <span class="prop-label">贴图</span>
+              <span class="prop-texture">
+                <button
+                  v-if="!hasTexture"
+                  class="btn btn-ghost prop-btn"
+                  :disabled="textureUploading || editing"
+                  @click="textureFile && textureFile.click()"
+                >
+                  {{ textureUploading ? '上传中…' : '上传贴图' }}
+                </button>
+                <template v-else>
+                  <span class="mono prop-num">已设置</span>
+                  <button class="btn btn-ghost prop-btn" :disabled="editing" @click="removeTexture">移除</button>
+                </template>
+              </span>
+            </div>
+            <!-- 隐藏贴图文件选择：.png/.jpg/.jpeg/.webp -->
+            <input
+              ref="textureFile"
+              type="file"
+              accept=".png,.jpg,.jpeg,.webp"
+              class="prop-file"
+              @change="onTextureFile"
+            />
+          </div>
+        </template>
+        <!-- 材质只读兜底（资产/灯/组之外但不可实时编辑的极少情形） -->
+        <template v-else-if="!isAsset && selected.material && !kindText.endsWith('-light')">
           <div class="prop-card">
             <div class="prop-sec">材质</div>
             <div class="prop-row">
@@ -158,8 +356,25 @@ const isAsset = computed(() => kindText.value === 'glb' || kindText.value === 'o
           </div>
         </template>
 
-        <!-- kind 专属参数（资产节点无 params，隐藏） -->
-        <div v-if="!isAsset && selected.params && Object.keys(selected.params).length" class="prop-card">
+        <!-- kind 参数实时编辑（普通物体数值字段） -->
+        <div v-if="editable && paramEditFields.length" class="prop-card">
+          <div class="prop-sec">参数实时编辑（{{ selected.kind }}）</div>
+          <div v-for="f in paramEditFields" :key="f.key" class="prop-row">
+            <span class="prop-label">{{ f.key }}</span>
+            <input
+              type="number"
+              class="prop-num-input"
+              :min="f.min"
+              :max="f.max"
+              :step="f.step"
+              :value="selected.params[f.key]"
+              :disabled="editing"
+              @change="applyParamEdit(f.key, Number($event.target.value))"
+            />
+          </div>
+        </div>
+        <!-- kind 参数只读兜底（灯类等不可实时编辑） -->
+        <div v-else-if="!isAsset && selected.params && Object.keys(selected.params).length" class="prop-card">
           <div class="prop-sec">参数（{{ selected.kind }}）</div>
           <div v-for="(val, key) in selected.params" :key="key" class="prop-row">
             <span class="prop-label">{{ key }}</span>
@@ -170,7 +385,7 @@ const isAsset = computed(() => kindText.value === 'glb' || kindText.value === 'o
 
       <div class="props-hint">
         <Icon name="info" :size="14" />
-        <span>修改参数请在右侧对话框向 AI 描述，例如「把主体缩放设为 [2,1,1]」。</span>
+        <span>变换（位置/旋转/缩放）请在右侧对话框向 AI 描述；材质与参数可直接编辑，松手即应用并落新版本。</span>
       </div>
     </div>
 
@@ -252,6 +467,61 @@ const isAsset = computed(() => kindText.value === 'glb' || kindText.value === 'o
   border: 1px solid var(--c-line);
   margin-right: var(--sp-1);
   vertical-align: -1px;
+}
+
+/* 实时编辑控件 */
+.prop-color {
+  width: 48px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  background: var(--bg-input);
+  cursor: pointer;
+}
+.prop-range {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.prop-range input[type='range'] {
+  width: 110px;
+  accent-color: var(--accent);
+}
+.prop-num {
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  min-width: 36px;
+  text-align: right;
+}
+.prop-btn {
+  height: 24px;
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-12);
+}
+.prop-texture {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.prop-file {
+  display: none;
+}
+.prop-num-input {
+  width: 120px;
+  height: 26px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+}
+.prop-color:disabled,
+.prop-range input:disabled,
+.prop-num-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* 显隐开关 */

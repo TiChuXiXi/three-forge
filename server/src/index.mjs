@@ -235,12 +235,25 @@ function resolveTemplateOne(key, schema, overrides) {
   return raw // string / hex（及数组等）原样返回
 }
 
-/** 根据上传 Content-Type 推断资产类型；不识别返回 null */
+/** 根据上传 Content-Type 推断资产类型；不识别返回 null（image/* → texture，供材质贴图） */
 function inferAssetKind(contentType) {
   const ct = (contentType || '').toLowerCase()
   if (/model\/gltf-binary|application\/octet-stream/.test(ct)) return 'glb'
   if (/text\/plain/.test(ct)) return 'obj'
+  if (/image\/png/.test(ct)) return 'texture'
+  if (/image\/jpeg/.test(ct)) return 'texture'
+  if (/image\/webp/.test(ct)) return 'texture'
   return null
+}
+
+/** 按 kind + Content-Type 派生资产扩展名（glb/obj 用 kind；texture 按 image 子类型） */
+function assetExt(kind, contentType) {
+  if (kind === 'glb') return 'glb'
+  if (kind === 'obj') return 'obj'
+  const ct = (contentType || '').toLowerCase()
+  if (/jpeg/.test(ct)) return 'jpg'
+  if (/webp/.test(ct)) return 'webp'
+  return 'png'
 }
 
 // 上传资产：原始二进制 body（必须路由级 express.raw，绕过全局 2mb JSON 限制）
@@ -250,8 +263,8 @@ app.post('/api/models/:id/assets', express.raw({ type: () => true, limit: '50mb'
   const body = req.body
   if (!Buffer.isBuffer(body) || body.length === 0) throw biz('上传内容为空', 400)
   const kind = inferAssetKind(req.headers['content-type'])
-  if (!kind) throw biz('不支持的 Content-Type，仅支持 GLB(model/gltf-binary/octet-stream) 或 OBJ(text/plain)', 415)
-  const ext = kind
+  if (!kind) throw biz('不支持的 Content-Type，仅支持 GLB(model/gltf-binary/octet-stream)、OBJ(text/plain) 或 贴图(image/png|image/jpeg|image/webp)', 415)
+  const ext = assetExt(kind, req.headers['content-type'])
   const assetId = db.shortId('a_')
   // name 优先取 query 的 name，缺省「导入资产」
   const name = (typeof req.query.name === 'string' && req.query.name.trim() !== '') ? req.query.name.trim() : '导入资产'
@@ -261,7 +274,12 @@ app.post('/api/models/:id/assets', express.raw({ type: () => true, limit: '50mb'
   writeFileSync(filePath, body)
   const asset = db.createAsset({ id: assetId, model_id: model.id, kind, name, ext, mime: req.headers['content-type'], size: body.length })
 
-  // 导入即动作：读当前快照 → apply → 若成功则 advanceVersion 落版本；失败则回滚文件+行
+  // 贴图：非场景物体，上传后不自动落版本（由调用方决定何时经 /actions 应用到材质）
+  if (kind === 'texture') {
+    return res.status(201).json({ asset })
+  }
+
+  // GLB/OBJ 导入即动作：读当前快照 → apply → 若成功则 advanceVersion 落版本；失败则回滚文件+行
   const cur = db.getVersion(model.id, model.current_version_id)
   const r = apply(cur.snapshot, { op: 'scene.import_asset', params: { assetId, kind, name }, message: `导入资产 ${name}` })
   if (!r.ok) {
@@ -284,7 +302,12 @@ app.get('/api/assets/:id', (req, res) => {
   if (!asset) throw biz('资产不存在', 404)
   const filePath = db.assetFilePath(asset.id, asset.ext)
   if (!existsSync(filePath)) throw biz('资产文件缺失', 404)
-  res.setHeader('Content-Type', asset.kind === 'glb' ? 'model/gltf-binary' : 'text/plain')
+  // 贴图用上传时记录的 mime（兜底 image/*）；glb/obj 按类型回字节流
+  let ct
+  if (asset.kind === 'glb') ct = 'model/gltf-binary'
+  else if (asset.kind === 'obj') ct = 'text/plain'
+  else ct = asset.mime || 'image/*'
+  res.setHeader('Content-Type', ct)
   res.setHeader('Cache-Control', 'private, max-age=3600')
   res.sendFile(filePath)
 })
@@ -326,6 +349,61 @@ app.post('/api/models/:id/templates/:templateId/apply', (req, res) => {
     lastVersionId = nv.id
   }
   res.json({ finalVersionId: lastVersionId, versions })
+})
+
+// ============================================================
+// §2.2 通用动作执行（实时属性编辑的落版本通道；非对话路径，sessionId=null）
+// ============================================================
+// body: {action: {op, params, message?}}；仅允许「变更类」动作（apply 后 meta.kind==='change'）
+// 落版本。查询/纯文本/终态/model.* 拒绝；scene.import_asset 允许但校验 assetId 归属（与上传/DSH 工具一致）。
+// 成功 201 {version}；失败 400 {message: r.message}。
+app.post('/api/models/:id/actions', (req, res) => {
+  const model = db.getModel(req.params.id)
+  if (!model) throw biz('模型不存在', 404)
+
+  const action = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body.action : null
+  if (!action || typeof action !== 'object' || Array.isArray(action)) {
+    return res.status(400).json({ message: 'action 必须是对象 {op, params, message?}，body 形如 {action:{...}}' })
+  }
+  const op = action.op
+  // 模型动作走对话/REST 接口，db 写入不经过该通用通道
+  if (typeof op === 'string' && op.startsWith('model.')) {
+    return res.status(400).json({ message: 'model.* 动作不通过该通道执行，请走对话或对应 REST 接口' })
+  }
+
+  // scene.import_asset：先校验 assetId 归属（保持与上传/DSH 工具一致性），再执行
+  if (op === 'scene.import_asset') {
+    const assetId = (action.params && action.params.assetId) || null
+    if (typeof assetId !== 'string' || assetId.trim() === '') {
+      return res.status(400).json({ message: 'scene.import_asset 需要非空 assetId' })
+    }
+    const asset = db.getAsset(assetId)
+    if (!asset || asset.model_id !== model.id) {
+      return res.status(400).json({ message: '资产不存在或不属于该模型' })
+    }
+  }
+
+  // 动作结构校验交由 apply 自身处理
+  const cur = db.getVersion(model.id, model.current_version_id)
+  const r = apply(cur.snapshot, { op, params: action.params, message: action.message })
+  if (!r.ok) return res.status(400).json({ message: r.message })
+
+  // 仅允许变更类动作落版本（查询/纯文本/终态/模型动作被拒）
+  if (!r.meta || r.meta.kind !== 'change') {
+    return res.status(400).json({ message: '仅允许变更类动作（meta.kind=change），该动作不落版本' })
+  }
+
+  const label =
+    (typeof action.message === 'string' && action.message.trim() !== '')
+      ? action.message
+      : (r.label || '实时编辑')
+  const version = db.advanceVersion(model.id, null, {
+    parentId: model.current_version_id,
+    snapshot: r.snapshot,
+    action: { op, params: action.params, result: { ok: true, touchedId: r.touchedId } },
+    label,
+  })
+  res.status(201).json({ version })
 })
 
 // ============================================================

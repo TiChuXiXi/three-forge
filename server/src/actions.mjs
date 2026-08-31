@@ -29,6 +29,7 @@ const DEFAULT_MATERIAL = {
   color: '#ff2e88', metalness: 0.3, roughness: 0.4,
   emissive: '#000000', emissiveIntensity: 0,
   opacity: 1, transparent: false, wireframe: false,
+  map: null, // 贴图引用：null=无贴图；{assetId} 指向已上传 texture 资产（服务端只校验结构，存在性/归属由上传/调用方负责）
 }
 const DEFAULT_TRANSFORM = { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], visible: true }
 
@@ -112,6 +113,15 @@ function mergeMaterial(base, input) {
     if (key === 'color' || key === 'emissive') {
       if (!isHex(val)) return { value: null, error: `material.${key} 请使用 #RRGGBB 格式` }
       out[key] = val
+    } else if (key === 'map') {
+      // 贴图：null=清贴图；{assetId: string 非空}=设置贴图（其余值拒绝）
+      if (val === null) {
+        out[key] = null
+      } else if (isObj(val) && isStr(val.assetId) && val.assetId.trim() !== '') {
+        out[key] = { assetId: val.assetId } // 只保留 assetId，避免多余键泄入快照
+      } else {
+        return { value: null, error: 'material.map 必须是 {assetId} 对象或 null' }
+      }
     } else if (typeof base[key] === 'number') {
       if (!isNum(val)) return { value: null, error: `material.${key} 必须是数字` }
       out[key] = val

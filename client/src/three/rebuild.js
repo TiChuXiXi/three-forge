@@ -150,6 +150,58 @@ function loadAssetInto(group, assetId, kind) {
     })
 }
 
+/* ==========================================================================
+ * 材质贴图（texture）异步挂载
+ * --------------------------------------------------------------------------
+ * 快照里 material.map = {assetId}，对应当前模型已上传的 texture 资产。加载策略与
+ * assetCache 一致：先建材质（不阻塞），弱命中缓存直接同步挂 map；未命中则异步
+ * fetch 原始字节 → Blob URL → THREE.TextureLoader 解析 → 完成后回填。产物按
+ * assetId 缓存于模块级 textureCache，texture.userData.shared=true 标记共享，
+ * 供 disposeTree 判定跳过释放（共享贴图由缓存持有，多材质/多快照复用）。
+ * ========================================================================== */
+
+/** assetId → { loaded, texture, promise }（texture 为解析后的 THREE.Texture） */
+const textureCache = new Map()
+
+/** 已被 disposeTree 释放过的材质集合（WeakSet），用于判断异步回填时材质是否仍有效 */
+const _disposedMaterials = new WeakSet()
+function markMaterialDisposed(m) { _disposedMaterials.add(m) }
+function isMaterialDisposed(m) { return _disposedMaterials.has(m) }
+
+/**
+ * 按 assetId 返回「贴图就绪」的 Promise（resolve 出 THREE.Texture / reject 加载失败）。
+ * 复用 textureCache 避免同资产并发重复下载/解析；已加载直接 resolve；失败后清 promise 允许重试。
+ */
+function whenTextureReady(assetId) {
+  const cached = textureCache.get(assetId)
+  if (cached && cached.loaded) return Promise.resolve(cached.texture)
+  if (!cached || !cached.promise) {
+    const entry = { loaded: false, texture: null, promise: null }
+    entry.promise = (async () => {
+      const url = api.assets.url(assetId)
+      const res = await fetch(url)
+      if (!res.ok) throw new Error('贴图下载失败（HTTP ' + res.status + '）')
+      const blob = await res.blob()
+      const objectUrl = URL.createObjectURL(blob)
+      try {
+        const texture = await new THREE.TextureLoader().loadAsync(objectUrl)
+        texture.userData.shared = true // 共享贴图标记：disposeTree 据此跳过释放
+        entry.texture = texture
+        entry.loaded = true
+        return texture
+      } finally {
+        URL.revokeObjectURL(objectUrl)
+      }
+    })().catch((err) => {
+      entry.promise = null // 失败后允许重试
+      entry.loaded = false
+      throw err
+    })
+    textureCache.set(assetId, entry)
+  }
+  return textureCache.get(assetId).promise
+}
+
 const R = Math.PI / 180
 
 /** 数值兜底：undefined/NaN → 默认值 */
@@ -158,10 +210,11 @@ function num(v, def) {
   return Number.isFinite(n) ? n : def
 }
 
-/** 构造标准材质（材质映射：color/metalness/roughness/emissive/opacity/transparent/wireframe） */
+/** 构造标准材质（材质映射：color/metalness/roughness/emissive/opacity/transparent/wireframe + map）
+ *  贴图：m.map={assetId} 命中缓存同步挂载；未命中异步加载，完成时若材质仍有效则回填 map。失败不阻塞。 */
 export function makeMaterial(m = {}) {
   const opacity = num(m.opacity, 1)
-  return new THREE.MeshStandardMaterial({
+  const material = new THREE.MeshStandardMaterial({
     color: new THREE.Color(m.color || '#ffffff'),
     metalness: num(m.metalness, 0.2),
     roughness: num(m.roughness, 0.6),
@@ -171,6 +224,25 @@ export function makeMaterial(m = {}) {
     transparent: Boolean(m.transparent) || opacity < 1,
     wireframe: Boolean(m.wireframe),
   })
+  if (m.map && m.map.assetId) {
+    const assetId = m.map.assetId
+    const cached = textureCache.get(assetId)
+    if (cached && cached.loaded && cached.texture) {
+      material.map = cached.texture
+      material.needsUpdate = true
+    } else {
+      whenTextureReady(assetId)
+        .then((texture) => {
+          // 材质可能已被重建/释放（快照整体重建），仅当仍有效时回填，避免污染已释放对象
+          if (texture && !isMaterialDisposed(material)) {
+            material.map = texture
+            material.needsUpdate = true
+          }
+        })
+        .catch((err) => console.warn('贴图加载失败 assetId=' + assetId, err))
+    }
+  }
+  return material
 }
 
 /** 根据 kind 构造几何体（默认参数兜底，兼容缺参快照） */
@@ -346,8 +418,14 @@ export function disposeTree(root) {
     if (o.material) {
       const mats = Array.isArray(o.material) ? o.material : [o.material]
       mats.forEach((m) => {
-        if (m.map) m.map.dispose()
+        // 材质贴图：共享贴图（userData.shared=true）由 textureCache 持有，跳过分发释放；
+        // 非共享贴图随材质一并释放。材质本身标记为已释放，供异步 map 回填判定。
+        if (m.map) {
+          const shared = m.map.userData && m.map.userData.shared
+          if (!shared) m.map.dispose()
+        }
         m.dispose()
+        markMaterialDisposed(m)
       })
     }
     for (const c of o.children) stack.push(c)

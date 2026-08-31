@@ -123,6 +123,39 @@ ok('model.delete needConfirm', r.needConfirm === true)
 r = apply(snap, { op: 'done', params: { message: '完成' }, message: '完成' })
 ok('done 终态', r.ok && r.meta && r.meta.kind === 'terminal' && r.meta.terminal === 'done')
 
+// ============================================================
+// 材质贴图 map（mergeMaterial 第三分支）
+// ============================================================
+let ms = JSON.parse(JSON.stringify(ROOT_SNAPSHOT))
+const mstep = (action) => { const rr = apply(ms, action); if (rr.ok) ms = rr.snapshot; return rr }
+
+// obj.add 带 map 对象
+r = mstep({ op: 'obj.add', params: { kind: 'box', name: '贴图方块', material: { color: '#123456', map: { assetId: 'a_1' } } }, message: 'x' })
+ok('material.map 对象 assetId 通过', r.ok && ms.objects[0].material.map && ms.objects[0].material.map.assetId === 'a_1')
+ok('material.map 与其它材质字段共存（color 保留）', r.ok && ms.objects[0].material.color === '#123456')
+
+// map:null 通过
+r = mstep({ op: 'scene.clear', params: {}, message: 'x' })
+r = mstep({ op: 'obj.add', params: { kind: 'box', name: 'b', material: { map: null } }, message: 'x' })
+ok('material.map null 通过（清贴图）', r.ok && ms.objects[0].material.map === null)
+
+// map:字符串 拒绝
+r = mstep({ op: 'scene.clear', params: {}, message: 'x' })
+r = mstep({ op: 'obj.add', params: { kind: 'box', name: 'b', material: { map: 'xxx' } }, message: 'x' })
+ok('material.map 字符串拒绝', !r.ok && /map 必须是/.test(r.message))
+
+// map:{assetId:数字} 拒绝
+r = mstep({ op: 'scene.clear', params: {}, message: 'x' })
+r = mstep({ op: 'obj.add', params: { kind: 'box', name: 'b', material: { map: { assetId: 123 } } }, message: 'x' })
+ok('material.map assetId 非字符串拒绝', !r.ok && /map 必须是/.test(r.message))
+
+// obj.modify 部分更新 map
+r = mstep({ op: 'scene.clear', params: {}, message: 'x' })
+r = mstep({ op: 'obj.add', params: { kind: 'box', name: 'b', material: { color: '#abcdef' } }, message: 'x' })
+const mapBoxId = ms.objects[0].id
+r = mstep({ op: 'obj.modify', params: { id: mapBoxId, material: { map: { assetId: 'a_3' } } }, message: 'x' })
+ok('obj.modify material.map 部分更新生效', r.ok && ms.objects.find((o) => o.id === mapBoxId).material.map && ms.objects.find((o) => o.id === mapBoxId).material.map.assetId === 'a_3')
+
 console.log('\n结果: PASS=' + pass + ' FAIL=' + fail)
 if (fail) process.exit(1)
 else console.log('✔ 动作解释器全部断言通过')

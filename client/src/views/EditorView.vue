@@ -137,6 +137,15 @@ async function refreshVersionsAndSnapshot(vid) {
   const fresh = modelsList.find((x) => x.id === m.id)
   if (fresh) store.currentModel = { ...store.currentModel, ...fresh }
 }
+
+/** 属性面板实时编辑完成后回调：刷新版本列表 + 目标版本快照（复用 refreshVersionsAndSnapshot） */
+async function onPropsUpdated(vid) {
+  try {
+    await refreshVersionsAndSnapshot(vid)
+  } catch (e) {
+    notify('error', e.message || '刷新失败')
+  }
+}
 </script>
 
 <template>
@@ -178,7 +187,7 @@ async function refreshVersionsAndSnapshot(vid) {
     <div class="editor-main">
       <aside class="editor-left">
         <SceneTree />
-        <ObjectProps />
+        <ObjectProps @updated="onPropsUpdated" />
       </aside>
 
       <section class="editor-center">

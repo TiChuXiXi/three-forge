@@ -31,13 +31,24 @@ model 对象：`{id,name,description,thumbnail,current_version_id,created_at,upd
 
 | 方法 | 路径 | 请求体 | 响应 |
 |---|---|---|---|
-| POST | /api/models/:id/assets | 原始二进制 body（Content-Type: `model/gltf-binary`/`application/octet-stream`→glb；`text/plain`→obj；其余 415；`?name=` 可指定资产名） | `201 {asset, version}`；asset 含 id/model_id/kind/name/ext/mime/size；上传成功即落版本（导入即动作） |
-| GET | /api/assets/:id | — | 资产字节流（glb→`model/gltf-binary`，obj→`text/plain`），`Cache-Control: private, max-age=3600` |
+| POST | /api/models/:id/assets | 原始二进制 body（Content-Type: `model/gltf-binary`/`application/octet-stream`→glb；`text/plain`→obj；`image/png`/`image/jpeg`/`image/webp`→texture；其余 415；`?name=` 可指定资产名） | GLB/OBJ：`201 {asset, version}`（上传即落版本，导入即动作）；texture：`201 {asset}`（贴图非场景物体，**不自动落版本**，由调用方经 `/actions` 应用）。asset 含 id/model_id/kind/name/ext/mime/size |
+| GET | /api/assets/:id | — | 资产字节流（glb→`model/gltf-binary`，obj→`text/plain`，texture→`asset.mime`（缺省 image/*）），`Cache-Control: private, max-age=3600` |
 | GET | /api/templates | — | `[{id,name,description,paramsSchema}]`（不含 actions 数组） |
 | POST | /api/models/:id/templates/:templateId/apply | `{overrides?}`（对象，值为字符串/数字/数组，占位替换用 `String(value)`） | `{finalVersionId, versions:[...]}`；参数缺失/动作失败返回 400（失败时已落版本保留在 DAG，可回滚） |
 
 - 上传逻辑：校验模型存在(404)、body 非空(400)、Content-Type 可推断(415)；写入 `server/data/assets/<shortId('a_')>.<ext>`；`db.createAsset`；随后读当前快照 `apply(scene.import_asset)`，成功则 `db.advanceVersion(modelId, null, ...)`，失败则回滚已写文件+已插行并返回 400。
 - 模板应用：`paramsSchema` 每键带 `type: number|string|hex`；动作 params 中 `{{key}}` 取 `overrides[key]` 或 `paramsSchema[key].default`，缺失返回 `缺少模板参数 xxx`；type=number 用 `Number()`，hex/string 原样。逐条 `apply(snapshotCopy, action)`，**失败即中止**，返回 `{message, appliedVersionCount, errorAction}`。
+
+## 2.2 通用动作执行（实时属性编辑落版本通道）
+
+| 方法 | 路径 | 请求体 | 响应 |
+|---|---|---|---|
+| POST | /api/models/:id/actions | `{action:{op, params, message?}}` | `201 {version}`；失败 `400 {message}` |
+
+- 用途：前端「实时属性编辑」的确定性落版本通道（非对话路径，sessionId=null，同资产上传一致）。
+- 校验模型存在(404)；`action` 结构（op/params/message）交由 `apply` 自身校验。
+- **仅允许变更类动作**：`apply` 后 `meta.kind === 'change'` 才落版本（拒绝查询/纯文本/终态动作）；`model.*` 一律拒绝（db 写入不走该通道）；`scene.import_asset` 允许但需经 `db.getAsset` 校验 assetId 归属该模型（与上传/DSH 工具一致）。
+- 成功：`db.advanceVersion(modelId, null, {parentId: model.current_version_id, snapshot, action, label})` → `201 {version}`；失败：`400 {message: r.message}`。
 
 ## 3. 会话与消息
 
@@ -100,6 +111,7 @@ model 对象：`{id,name,description,thumbnail,current_version_id,created_at,upd
 
 - 一次只输出一个动作；只能引用当前快照中存在的 id；不确定时用 snapshot/list 确认；对象命名遵循用户语言（中文优先）。
 - text 类 kind 的 params：`{text, size?, depth?, color?}`；material 规则：三类灯忽略 material；group 忽略 material/params。
+- material 字段：`{color?, emissive?, metalness?, roughness?, emissiveIntensity?, opacity?, wireframe?, map?}`；`map` 为贴图引用——`null`=清贴图，`{assetId}`=指向已上传 texture 资产（assetId 必须已存在且属于该模型，否则 400）；其余值（字符串/数字/数组/其它对象）拒绝。
 - 数值约定：位置/旋转(弧度)/缩放/尺寸单位均为米；旋转弧度 [-π,π]。
 - 审美引导（写进 system prompt）：对称与比例、低饱和背景 + 高亮主题色、一次改动聚焦一个物体、命名有意义。
 

@@ -167,7 +167,17 @@ const templates = {
     request(`/models/${modelId}/templates/${templateId}/apply`, { method: 'POST', body: { overrides } }),
 }
 
+/* ---------- 通用动作执行（实时属性编辑落版本通道，契约 §2.2） ---------- */
+const actions = {
+  /**
+   * 执行单个变更类动作，成功返回 {version}。
+   * @param {string} modelId 模型 id
+   * @param {{op:string, params?:object, message?:string}} action 动作 JSON
+   */
+  execute: (modelId, action) => request(`/models/${modelId}/actions`, { method: 'POST', body: { action } }),
+}
+
 // 现有 api 导出风格：models/sessions/messages/settings/versions + 新增 assets/templates
-export const api = { models, sessions, messages, settings, versions, assets, templates }
+export const api = { models, sessions, messages, settings, versions, assets, templates, actions }
 
 export default api

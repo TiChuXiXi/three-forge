@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS assets (
   id TEXT PRIMARY KEY,
   model_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK(kind IN ('glb','obj')),
+  kind TEXT NOT NULL CHECK(kind IN ('glb','obj','texture')),
   name TEXT NOT NULL,
   ext TEXT NOT NULL,
   mime TEXT,
@@ -110,6 +110,39 @@ CREATE TABLE IF NOT EXISTS assets (
   created_at INTEGER NOT NULL
 );
 `)
+
+// ---------- assets.kind 幂等迁移（SQLite 无法 ALTER 修改 CHECK） ----------
+// 旧库 assets.kind CHECK 仅含 ('glb','obj')；SQLite 不改 CHECK，故检测建表 SQL 是否已含 'texture'，
+// 不含则事务内：旧表改名 → 建新表（含 texture）→ 拷贝数据 → 删旧表。已含 texture 则幂等跳过。
+// 迁移失败必须抛错中止（不吞异常），避免库表结构不一致导致后续写入脏数据。
+function migrateAssetsKind() {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'assets'").get()
+  const sql = row && row.sql ? row.sql : ''
+  if (sql.includes('texture')) return // 已含 texture（新库或已迁移），幂等跳过
+  const tx = db.transaction(() => {
+    db.exec('ALTER TABLE assets RENAME TO assets_old')
+    db.exec(`
+      CREATE TABLE assets (
+        id TEXT PRIMARY KEY,
+        model_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('glb','obj','texture')),
+        name TEXT NOT NULL,
+        ext TEXT NOT NULL,
+        mime TEXT,
+        size INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    `)
+    db.exec(`
+      INSERT INTO assets (id, model_id, kind, name, ext, mime, size, created_at)
+      SELECT id, model_id, kind, name, ext, mime, size, created_at FROM assets_old
+    `)
+    db.exec('DROP TABLE assets_old')
+  })
+  tx()
+  console.log('[db] assets.kind 已迁移，支持 texture 类型')
+}
+migrateAssetsKind()
 
 // ---------- settings 默认值初始化（环境变量可覆盖内置默认） ----------
 const SETTING_DEFAULTS = {
