@@ -158,7 +158,8 @@ node scripts/cdp-shot.mjs <debugPort> <output.png> <clickSelector>
 - [x] 双层会话记忆 + 赛博朋克 UI
 - [x] DeepSeek Harness (DSH) Agent 接入（工具循环 / 自我纠错 / 场景理解增强）
 - [x] MCP 联网检索 & 知识扩展（AI 主动联网；可插拔：设置面板管理 mcp_servers，enabled 动态上线/下线，实测真实调用通过）
-- [ ] GLB/OBJ 导入 & 参数化品类模板
+- [x] GLB/OBJ 导入 & 参数化品类模板（上传二进制资产即成为可版本化动作；一键套用品类模板生成版本链；AI 可摆放已导入资产）
+- [ ] 材质贴图上传 & 实时属性编辑
 - [ ] 材质贴图上传 & 实时属性编辑
 - [ ] 多模型供应商路由 / 向量检索长期记忆（规模化后）
 
