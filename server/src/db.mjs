@@ -33,7 +33,9 @@ function now() {
 }
 
 // ---------- 打开数据库 ----------
-const db = new Database(DB_PATH)
+// 跨进程写竞争：主进程与 DSH worker 子进程各自维护独立 SQLite 连接（WAL 支持多连接同文件）。
+// 配置 busy_timeout=10s，避免并发写（SQLITE_BUSY）在跨进程写入时直接抛错。
+const db = new Database(DB_PATH, { timeout: 10000 })
 db.pragma('journal_mode = WAL')
 db.pragma('foreign_keys = ON')
 

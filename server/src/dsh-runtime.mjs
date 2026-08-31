@@ -270,17 +270,26 @@ export async function createSceneAgent({ sessionId, modelId, currentSnapshot, me
 
   // 创建后于 agent 的 scoped ctx 上 restrict 白名单：只暴露场景工具 + 已挂载的 mcp__ 工具。
   // mcp__ 工具由 dsh-mcp-client 在 boot 时注册到全局工具层，需动态并入 allow，否则 agent 无法调用。
-  let mcpNames = []
+  // 整个 restrict 段兜底 try/catch：一旦 restrict（或取工具视图）抛错，必须清理已登记的 sceneStates
+  // 并 dispose agent，否则会留下泄漏的内存条目。修复前 restrict 不在 catch 内，抛错会留下泄漏。
   try {
-    const tview = handle.agent.ctx.tools.view?.()
-    const names = tview?.knownNames || tview?.restrictableNames || []
-    mcpNames = [...names].filter((n) => n.startsWith('mcp__'))
-  } catch {
-    // 视图不可用时退回纯场景白名单（等价于未接入 MCP）
+    state.handle = handle
+    let mcpNames = []
+    try {
+      const tview = handle.agent.ctx.tools.view?.()
+      const names = tview?.knownNames || tview?.restrictableNames || []
+      mcpNames = [...names].filter((n) => n.startsWith('mcp__'))
+    } catch {
+      // 视图不可用时退回纯场景白名单（等价于未接入 MCP）
+    }
+    const allow = [...api.sceneToolNames(), ...mcpNames]
+    handle.agent.ctx.tools.restrict({ allow })
+  } catch (err) {
+    // restrict 失败：清理已登记状态并 dispose agent，避免内存残留
+    sceneStates.delete(dshSessionId)
+    try { await handle.dispose?.() } catch { /* ignore */ }
+    throw err
   }
-  const allow = [...api.sceneToolNames(), ...mcpNames]
-  handle.agent.ctx.tools.restrict({ allow })
-  state.handle = handle
 
   return { handle, dshSessionId, state }
 }

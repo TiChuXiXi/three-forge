@@ -3,12 +3,13 @@
 // 生产模式静态托管 ../client/dist；监听 8787（可用 PORT 环境变量覆盖）；网络错误信息中文化友好。
 
 import express from 'express'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, statSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import * as db from './db.mjs'
 import { chat, useDsh, AgentError } from './agent.mjs'
 import { chatDsh } from './agent-dsh.mjs'
+import * as dshWorker from './dsh-worker-client.mjs'
 import { testLlm, LlmError } from './llm.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -43,6 +44,41 @@ const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch
 /** 业务错误快捷构造 */
 function biz(message, status = 400, code = null) {
   return new AgentError(message, status, code)
+}
+
+// ============================================================
+// DSH worker 生命周期 + 会话 JSONL 清理
+// ============================================================
+// DSH worker 采用懒启动（首次 DSH chat 时由 dsh-worker-client 内建）；此处补：启用 DSH 时的预温、
+// 服务退出时 dispose 兜底，以及 DSH 会话 JSONL 根的周期清理（DSH seam 无删除接口，旧 turn 目录
+// 永不删除，由主进程周期回收，避免无界累积）。
+const DSH_SESSIONS_DIR = join(__dirname, '..', 'data', 'dsh-sessions')
+const DSH_SESSION_MAX_AGE_MS = 24 * 60 * 60 * 1000 // 阈值：超过 24h 未更新的会话目录即删除
+const DSH_SESSION_CLEAN_INTERVAL_MS = 6 * 60 * 60 * 1000 // 清理周期：每 6h 一次
+
+/** 清理过期的 DSH 会话 JSONL 条目（只在 dsh-sessions 目录内操作，绝不触碰 dsh-cwd / 数据库） */
+function cleanDshSessions() {
+  if (!existsSync(DSH_SESSIONS_DIR)) return
+  const now = Date.now()
+  let removed = 0
+  for (const entry of readdirSync(DSH_SESSIONS_DIR)) {
+    const full = join(DSH_SESSIONS_DIR, entry)
+    let mtimeMs
+    try {
+      mtimeMs = statSync(full).mtimeMs
+    } catch {
+      // 可能已被并发删除，跳过
+      continue
+    }
+    if (now - mtimeMs <= DSH_SESSION_MAX_AGE_MS) continue
+    try {
+      rmSync(full, { recursive: true, force: true })
+      removed++
+    } catch (err) {
+      console.warn(`[dsh] 清理过期会话目录失败: ${entry}`, err?.message || err)
+    }
+  }
+  if (removed > 0) console.log(`[dsh] 已清理 ${removed} 个过期 DSH 会话条目`)
 }
 
 // ============================================================
@@ -409,3 +445,22 @@ app.listen(PORT, () => {
   console.log('  数据库:   server/data/three-forge.db')
   console.log('=================================================')
 })
+
+// ---------- DSH worker + JSONL 清理生命周期 ----------
+const enableDsh = useDsh()
+if (enableDsh) {
+  // 预温 worker（异步，不阻塞服务器启动；就绪后打印状态，利于首请求不慢）
+  dshWorker.preheat().then(() => {
+    console.log('[dsh] worker 已就绪（预温完成）')
+  }).catch((err) => {
+    console.warn(`[dsh] worker 预温失败：${err?.message || err}（首次请求时仍会尝试重建）`)
+  })
+}
+// 启动时执行一次清理 + 周期清理（每 6h）
+cleanDshSessions()
+setInterval(cleanDshSessions, DSH_SESSION_CLEAN_INTERVAL_MS)
+// 进程退出时释放 worker，避免子进程残留
+const disposeDshWorker = () => {
+  try { dshWorker.dispose() } catch { /* ignore */ }
+}
+process.on('exit', disposeDshWorker)
