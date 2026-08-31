@@ -46,3 +46,4 @@
 | 2026-08-29 | DSH 接入采用「方案③混合/旁路」：DSH 做 agent 大脑，场景状态/版本 DAG 仍由 SQLite 独占 | DSH 的 JSONL 会话与项目 DAG 是两个状态源；且 DSH 无跨会话事实记忆表，需保留 SQLite memories + context 注入 |
 | 2026-08-29 | 先 spike 验证再 full commit | 排除 DSH 程序化启动/工具注册/restrict/真实 LLM 调用最大不确定性，避免一次承担全部风险 |
 | 2026-08-29 | lean 最小底座替代完整 dsh-base（340ms vs 2038ms，system prompt 396 vs 4162 字符） | 减无关 prose 与启动/单步开销；boot 失败回退 dsh-base 兜底 |
+| 2026-08-29 | 可插拔 MCP 联网检索：settings 表存 `mcp_servers` JSON + boot 时按 `enabled` 动态生成 dsh-mcp-client patch + restrict 白名单动态并入 `mcp__` 工具名；改配置重启后端生效（boot 单例，不做热插拔） | 满足"随时下线/更换上线新 MCP"；与 llm 配置/凭据同源、受 gitignore 保护；restrict 仅精确名命中，需 `ctx.tools.view()` 动态枚举已挂 mcp__ 名 |

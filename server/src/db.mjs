@@ -104,6 +104,9 @@ const SETTING_DEFAULTS = {
   // Agent 编排模式：'llm' = 现有 actions 节奏器（默认，回退基准）；'dsh' = DSH 工具循环旁路。
   // 也可由环境变量 DSH_AGENT=1 快捷开启（见 agent.mjs 的 useDsh()）。
   agent_mode: process.env.AGENT_MODE || 'llm',
+  // 可插拔 MCP 联网检索服务器列表（JSON 字符串；由 settings 面板写入，DSH boot 时解析动态挂载）。
+  // 默认空数组；value 一律以 JSON 字符串存储（调用方负责 JSON.stringify）。
+  mcp_servers: '[]',
 }
 {
   const stmt = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
@@ -420,7 +423,7 @@ export function getSettings() {
 
 /** 部分更新；value 为空串 = 清除该键（api.md §5） */
 export function patchSettings(patch) {
-  const allowed = ['llm_base_url', 'llm_api_key', 'llm_model', 'llm_provider', 'agent_mode']
+  const allowed = ['llm_base_url', 'llm_api_key', 'llm_model', 'llm_provider', 'agent_mode', 'mcp_servers']
   const stmt = db.prepare(
     `INSERT INTO settings (key, value) VALUES (?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`
@@ -433,6 +436,23 @@ export function patchSettings(patch) {
     }
   })
   tx()
+  return true
+}
+
+/** 读单个设置键；无记录时返回默认值（SETTING_DEFAULTS），无默认则回退空串 */
+export function getSetting(key) {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key)
+  if (row) return row.value ?? ''
+  const dflt = SETTING_DEFAULTS[key]
+  return dflt !== undefined ? String(dflt) : ''
+}
+
+/** 事务 upsert 单个设置键（value 为 null/undefined 时按空串存储，即清除该键） */
+export function setSetting(key, value) {
+  db.prepare(
+    `INSERT INTO settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(key, String(value ?? ''))
   return true
 }
 

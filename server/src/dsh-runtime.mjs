@@ -17,6 +17,7 @@ import { dirname, join } from 'node:path'
 import { llmConfig } from './llm.mjs'
 import { snapshotToText, memoriesToText } from './prompts.mjs'
 import { buildSceneTools, sceneToolNames } from './dsh-scene-tools.mjs'
+import * as db from './db.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -44,6 +45,8 @@ const sceneStates = new Map()
 const DSH_SESSIONS_DIR = join(__dirname, '..', 'data', 'dsh-sessions')
 // 中性 cwd：避免 agent-instructions 注入项目 AGENTS.md 等大段指令
 const DSH_CWD_DIR = join(__dirname, '..', 'data', 'dsh-cwd')
+// 会话持久化 root 覆盖（boot patch 之一；把 JSONL 会话 root 定向到工作区）
+const persistenceOverride = { id: 'session-persistence-jsonl', config: { root: DSH_SESSIONS_DIR } }
 
 /**
  * 把项目 settings（llm.mjs 的 llmConfig()）注入环境，供 DSH 的 deepseek-official provider
@@ -56,8 +59,76 @@ function syncSettingsEnv() {
   return { model }
 }
 
+/**
+ * 安全解析 JSON；解析失败或非预期回退 fallback。
+ */
+function parseJsonSafe(text, fallback = null) {
+  if (text == null || text === '') return fallback
+  try {
+    return JSON.parse(text)
+  } catch {
+    return fallback
+  }
+}
+
+/** mcp_servers 合法 serverName 名（与 dsh-mcp-client 的 SERVER_NAME_PATTERN 一致） */
+const SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
+
+/**
+ * 按 settings 中 mcp_servers 配置，生成 dsh-mcp-client 插件的 boot patch（{insert:[...]}）。
+ * 仅对 enabled !== false 的条目生成插件 entry；serverName 重复、缺 command/url 的条目
+ * 跳过并 console.warn。返回 null 表示无需注入任何 MCP 插件。
+ */
+function buildMcpPatch() {
+  const list = parseJsonSafe(db.getSettings().mcp_servers, [])
+  if (!Array.isArray(list)) return null
+  const seen = new Set()
+  const entries = []
+  for (const srv of list) {
+    if (!srv || typeof srv !== 'object' || Array.isArray(srv)) continue
+    if (srv.enabled === false) continue
+    const serverName = srv.serverName
+    if (typeof serverName !== 'string' || !SERVER_NAME_PATTERN.test(serverName)) {
+      console.warn(`[dsh-runtime] 跳过 MCP server：serverName 非法 ${String(serverName)}`)
+      continue
+    }
+    if (seen.has(serverName)) {
+      console.warn(`[dsh-runtime] 跳过重复 MCP serverName: ${serverName}`)
+      continue
+    }
+    seen.add(serverName)
+    const transport = srv.transport
+    if (transport === 'stdio' && typeof srv.command !== 'string') {
+      console.warn(`[dsh-runtime] 跳过 MCP server ${serverName}：stdio 缺 command`)
+      continue
+    }
+    if (transport === 'streamable-http' && typeof srv.url !== 'string') {
+      console.warn(`[dsh-runtime] 跳过 MCP server ${serverName}：streamable-http 缺 url`)
+      continue
+    }
+    // 只保留插件 zod schema 认识且有值的字段（undefined/null/'' 丢弃；args 空数组保留）
+    const config = {}
+    for (const k of ['serverName', 'transport', 'command', 'args', 'cwd', 'env', 'url', 'headers', 'toolCallTimeoutMs', 'failOnStartupError']) {
+      const v = srv[k]
+      if (v === undefined || v === null || v === '') continue
+      config[k] = v
+    }
+    entries.push({ id: 'mcp-' + serverName, name: '@deepseek-ai/dsh-mcp-client', config })
+  }
+  if (entries.length === 0) return null
+  return { insert: entries }
+}
+
 /** 确保 boot 成功（幂等）；返回 { ctx, createUserMessage, defineTool, getState } */
 export async function ensureRuntime() {
+  const mcpPatch = buildMcpPatch()
+  // 组装 bootstrap patches：overlay（lean/base）+ mcp 插件 + 持久化 root 覆盖
+  const assemblePatches = (overlay) => {
+    const arr = [...overlay]
+    if (mcpPatch) arr.push(mcpPatch)
+    arr.push(persistenceOverride)
+    return arr
+  }
   if (ctx) return runtimeApi()
   if (earlyError) throw earlyError
   if (bootPromise) {
@@ -79,7 +150,6 @@ export async function ensureRuntime() {
     // 空根配置 + 底座 patch + 持久化 root 覆盖
     const basePatchPath = `${DSH_ROOT}/node_modules/@deepseek-ai/dsh-base/cordis.patch.yml`
     const leanPatchPath = join(__dirname, 'dsh-boot.lean.patch.yml')
-    const persistenceOverride = { id: 'session-persistence-jsonl', config: { root: DSH_SESSIONS_DIR } }
     const absConfig = new URL('./dsh-boot.cordis.yml', import.meta.url)
     const bareModuleBaseUrl = pathToFileURL(`${DSH_ROOT}/`).href
 
@@ -87,13 +157,13 @@ export async function ensureRuntime() {
     // 若最小底座 boot 失败（缺行/依赖不满足），回退完整 dsh-base 兜底，保证可用。
     try {
       const leanPatches = loadOverlayPatches('dsh-three-forge', leanPatchPath)
-      ctx = await boot('dsh-three-forge', absConfig.pathname.replace(/^\//, ''), [...leanPatches, persistenceOverride], undefined, bareModuleBaseUrl)
+      ctx = await boot('dsh-three-forge', absConfig.pathname.replace(/^\//, ''), assemblePatches(leanPatches), undefined, bareModuleBaseUrl)
       bootEngine = 'lean'
       console.log('[dsh-runtime] 使用 lean 最小底座启动成功')
     } catch (leanErr) {
       console.warn(`[dsh-runtime] lean 底座启动失败，回退完整 dsh-base 兜底：${leanErr?.message || leanErr}`)
       const basePatches = loadOverlayPatches('dsh-three-forge', basePatchPath)
-      ctx = await boot('dsh-three-forge', absConfig.pathname.replace(/^\//, ''), [...basePatches, persistenceOverride], undefined, bareModuleBaseUrl)
+      ctx = await boot('dsh-three-forge', absConfig.pathname.replace(/^\//, ''), assemblePatches(basePatches), undefined, bareModuleBaseUrl)
       bootEngine = 'base'
       console.warn('[dsh-runtime] 已回退到完整 dsh-base 兜底')
     }
@@ -198,8 +268,18 @@ export async function createSceneAgent({ sessionId, modelId, currentSnapshot, me
     throw err
   })
 
-  // 创建后于 agent 的 scoped ctx 上 restrict 白名单：只暴露场景工具
-  handle.agent.ctx.tools.restrict({ allow: api.sceneToolNames() })
+  // 创建后于 agent 的 scoped ctx 上 restrict 白名单：只暴露场景工具 + 已挂载的 mcp__ 工具。
+  // mcp__ 工具由 dsh-mcp-client 在 boot 时注册到全局工具层，需动态并入 allow，否则 agent 无法调用。
+  let mcpNames = []
+  try {
+    const tview = handle.agent.ctx.tools.view?.()
+    const names = tview?.knownNames || tview?.restrictableNames || []
+    mcpNames = [...names].filter((n) => n.startsWith('mcp__'))
+  } catch {
+    // 视图不可用时退回纯场景白名单（等价于未接入 MCP）
+  }
+  const allow = [...api.sceneToolNames(), ...mcpNames]
+  handle.agent.ctx.tools.restrict({ allow })
   state.handle = handle
 
   return { handle, dshSessionId, state }

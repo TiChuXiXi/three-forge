@@ -214,6 +214,119 @@ function maskKey(key) {
   return `${key.slice(0, 3)}***${key.slice(-4)}`
 }
 
+/** 安全解析 JSON；解析失败或非预期回退 fallback */
+function parseJsonSafe(text, fallback = null) {
+  if (text == null || text === '') return fallback
+  try {
+    return JSON.parse(text)
+  } catch {
+    return fallback
+  }
+}
+
+/** mcp_servers 合法 serverName 名（与 dsh-mcp-client 的 SERVER_NAME_PATTERN 一致） */
+const SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
+
+/** 读取响应时对 mcp_servers 深拷贝并对敏感值（env/headers）打码，避免回传真实 Key */
+function maskMcpServers(rawJson) {
+  const list = parseJsonSafe(rawJson, [])
+  if (!Array.isArray(list)) return []
+  return list.map((srv) => {
+    const copy = structuredClone(srv)
+    for (const container of [copy?.env, copy?.headers, copy?.config?.env, copy?.config?.headers]) {
+      if (container && typeof container === 'object') {
+        for (const k of Object.keys(container)) {
+          if (typeof container[k] === 'string') container[k] = maskKey(container[k])
+        }
+      }
+    }
+    return copy
+  })
+}
+
+/**
+ * 校验并规范化写入的 mcp_servers（可传数组或 JSON 字符串），返回 JSON 字符串。
+ * - 校验数组元素、serverName 格式、transport、command/url 非空、重复 serverName；
+ * - 还原敏感值：env/headers 中带 '***' 的占位用当前已存的原值覆盖，无原值则清空（''）。
+ */
+function normalizeMcpServers(raw) {
+  let list = raw
+  if (typeof raw === 'string') {
+    list = parseJsonSafe(raw || '[]', null)
+    if (list === null) throw biz('mcp_servers 不是合法 JSON', 400)
+  }
+  if (!Array.isArray(list)) throw biz('mcp_servers 必须是数组', 400)
+
+  // 读取当前未打码值，构建 serverName → {env, headers} 的还原表
+  const curr = parseJsonSafe(db.getSettings().mcp_servers, [])
+  const currMap = new Map()
+  if (Array.isArray(curr)) {
+    for (const c of curr) {
+      if (c && typeof c === 'object' && typeof c.serverName === 'string') {
+        currMap.set(c.serverName, {
+          env: c.env && typeof c.env === 'object' ? c.env : {},
+          headers: c.headers && typeof c.headers === 'object' ? c.headers : {},
+        })
+      }
+    }
+  }
+
+  const FIELDS = ['serverName', 'transport', 'command', 'args', 'url', 'env', 'headers', 'enabled', 'cwd', 'toolCallTimeoutMs', 'failOnStartupError']
+  const seen = new Set()
+  const out = []
+  for (const srv of list) {
+    if (!srv || typeof srv !== 'object' || Array.isArray(srv)) {
+      throw biz('mcp_servers 每个元素必须是对象', 400)
+    }
+    const serverName = srv.serverName
+    if (typeof serverName !== 'string' || !SERVER_NAME_PATTERN.test(serverName)) {
+      throw biz(`mcp_servers 的 serverName 非法（需匹配 /^[A-Za-z0-9_-]{1,32}$/）: ${String(serverName)}`, 400)
+    }
+    if (seen.has(serverName)) throw biz(`mcp_servers 存在重复 serverName: ${serverName}`, 400)
+    seen.add(serverName)
+
+    const transport = srv.transport
+    if (transport !== 'stdio' && transport !== 'streamable-http') {
+      throw biz(`mcp_servers[${serverName}] transport 必须为 stdio 或 streamable-http`, 400)
+    }
+
+    const clean = {}
+    for (const k of FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(srv, k)) clean[k] = srv[k]
+    }
+
+    if (transport === 'stdio' && typeof clean.command !== 'string') {
+      throw biz(`mcp_servers[${serverName}] stdio 需 command 非空`, 400)
+    }
+    if (transport === 'streamable-http' && typeof clean.url !== 'string') {
+      throw biz(`mcp_servers[${serverName}] streamable-http 需 url 非空`, 400)
+    }
+
+    // 打码占位还原
+    const base = currMap.get(serverName)
+    for (const containerName of ['env', 'headers']) {
+      const container = clean[containerName]
+      if (container == null) continue
+      if (typeof container !== 'object' || Array.isArray(container)) {
+        throw biz(`mcp_servers[${serverName}] ${containerName} 必须是对象`, 400)
+      }
+      const prev = base ? (base[containerName] || {}) : {}
+      const fixed = {}
+      for (const k of Object.keys(container)) {
+        const v = container[k]
+        if (typeof v === 'string' && v.includes('***')) {
+          fixed[k] = typeof prev[k] === 'string' ? prev[k] : ''
+        } else {
+          fixed[k] = v
+        }
+      }
+      clean[containerName] = fixed
+    }
+    out.push(clean)
+  }
+  return JSON.stringify(out)
+}
+
 app.get('/api/settings', (_req, res) => {
   const s = db.getSettings()
   res.json({
@@ -221,17 +334,26 @@ app.get('/api/settings', (_req, res) => {
     llm_api_key: maskKey(s.llm_api_key),
     llm_model: s.llm_model || '',
     llm_provider: s.llm_provider || '',
+    mcp_servers: maskMcpServers(s.mcp_servers),
   })
 })
 
 app.patch('/api/settings', (req, res) => {
   const patch = req.body || {}
   if (typeof patch !== 'object' || Array.isArray(patch)) throw biz('请求体必须是对象', 400)
-  const allowed = ['llm_base_url', 'llm_api_key', 'llm_model', 'llm_provider']
+  const allowed = ['llm_base_url', 'llm_api_key', 'llm_model', 'llm_provider', 'mcp_servers']
   for (const key of Object.keys(patch)) {
-    if (!allowed.includes(key) || typeof patch[key] !== 'string') {
+    if (!allowed.includes(key)) {
       throw biz(`未知设置字段或类型错误: ${key}（允许字符串字段: ${allowed.join('/')}）`, 400)
     }
+    // mcp_servers 允许数组或 JSON 字符串；其它字段必须字符串
+    if (key !== 'mcp_servers' && typeof patch[key] !== 'string') {
+      throw biz(`未知设置字段或类型错误: ${key}（允许字符串字段: ${allowed.filter((k) => k !== 'mcp_servers').join('/')}）`, 400)
+    }
+  }
+  // mcp_servers 归一化：校验 + 敏感值还原 + 转为 JSON 字符串（避免对象被 String() 破坏）
+  if (Object.prototype.hasOwnProperty.call(patch, 'mcp_servers')) {
+    patch.mcp_servers = normalizeMcpServers(patch.mcp_servers)
   }
   db.patchSettings(patch)
   res.json({ ok: true })

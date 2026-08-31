@@ -58,6 +58,8 @@
 |------|------------|------------|-------------|---------------|
 | 2026-08-29 | 开发阶段误用 `npm run build`；以为 `npm run dev` 起不来（实际是默认沙箱权限不足，报 `spawn EPERM`） | 开发用 `npm run dev`（HMR）；子进程/esbuild 等在受限沙箱下无法 spawn，需 `danger-full-access` 放宽权限才能跑 | build 需手动且与开发阶段不符；被沙箱 EPERM 误导判断 | client/（vite/esbuild） |
 | 2026-08-29 | PowerShell `Invoke-RestMethod` 发中文变 `?` 导致服务端乱码 | 发中文用 UTF-8 字节构造 body（`[System.Text.Encoding]::UTF8.GetBytes`）或 curl `--data-binary` UTF-8 文件 | body 按非 UTF-8 编码传递，服务端收到 `?` | 验证脚本 / API 调试 |
+| 2026-08-29 | 以为 Windows 下 stdio MCP server 可用 npx 启动 | 必须用 `command:'node'` + `args` 指向本地包入口（`spawn('npx')`→ENOENT、`spawn('npx.cmd')`→EINVAL；非 shell spawn 无法执行 .ps1/.cmd，mcp-client 默认 `shell:false`） | MCP 子进程启动失败、mcp__ 工具不注册 | server/src/dsh-runtime.mjs 配置说明 |
+| 2026-08-29 | 受限沙箱下 DSH mcp-client 的 stdio 子进程 spawn 失败，误判为接入 bug | 沙箱会拦截 spawn/捕获子进程输出（pipe stdio）报 EPERM，需在宽松/非受限沙箱运行才能让 MCP server 连接并注册工具 | mcp__ 工具注册验证被沙箱阻断 | dsh-mcp-client / 验证脚本 |
 
 ---
 
