@@ -116,6 +116,30 @@ r = cstep({ op: 'scene.clear', params: {}, message: 'x' })
 r = cstep({ op: 'scene.import_asset', params: { assetId: 'a_new', kind: 'obj', name: '新' }, message: 'x' })
 ok('scene.clear 后 import 成功生成 o1', r.ok && r.touchedId === 'o1' && cs.objects.length === 1)
 
+// ============================================================
+// scene.import_asset GLTF 资产（独立干净快照测试）
+// ============================================================
+let gs = JSON.parse(JSON.stringify(ROOT_SNAPSHOT))
+const gstep = (action) => { const rr = apply(gs, action); if (rr.ok) gs = rr.snapshot; return rr }
+r = gstep({ op: 'scene.import_asset', params: { assetId: 'a_gltf', kind: 'gltf', name: '模型', transform: { position: [0, 1, 0] } }, message: '导入 GLTF' })
+ok('scene.import_asset 支持 gltf 资产（节点 kind/assetId/name 正确）', r.ok && r.touchedId === 'o1' && gs.objects[0].kind === 'gltf' && gs.objects[0].assetId === 'a_gltf' && gs.objects[0].name === '模型')
+ok('scene.import_asset gltf 不挂默认 material', r.ok && gs.objects[0].material === undefined)
+ok('scene.import_asset gltf 挂资产引用且不泄露网格/材质字段', r.ok && gs.objects[0].assetId && gs.objects[0].transform && gs.objects[0].geometry === undefined && gs.objects[0].material === undefined)
+
+// obj.modify：gltf 节点改 material 拒绝；改 name 成功
+const gtId = gs.objects[0].id
+r = gstep({ op: 'obj.modify', params: { id: gtId, material: { color: '#000000' } }, message: 'x' })
+ok('obj.modify 改 gltf 资产节点 material 拒绝', !r.ok && /源文件/.test(r.message))
+r = gstep({ op: 'obj.modify', params: { id: gtId, name: 'GLTF 新名' }, message: 'x' })
+ok('obj.modify 改 gltf 资产节点 name 成功', r.ok && gs.objects.find((o) => o.id === gtId).name === 'GLTF 新名')
+
+// scene.import_asset 传非法 kind（stl）拒绝
+r = apply(gs, { op: 'scene.import_asset', params: { assetId: 'a_bad', kind: 'stl' }, message: 'x' })
+ok('scene.import_asset 非法 kind(stl) 拒绝', !r.ok && /glb\/obj\/gltf/.test(r.message))
+// 旧断言 /glb\/obj/ 仍匹配（新文案含 glb/obj/gltf），此处再用独立非法 kind 覆盖 gltf 在新枚举内可被接受
+r = apply(gs, { op: 'scene.import_asset', params: { assetId: 'a_stl', kind: 'gltf' }, message: 'x' })
+ok('scene.import_asset gltf 合法（不因 kind 白名单误拒）', r.ok)
+
 // model.delete 转 needConfirm
 r = apply(snap, { op: 'model.delete', params: {}, message: 'x' })
 ok('model.delete needConfirm', r.needConfirm === true)

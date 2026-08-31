@@ -15,7 +15,7 @@ import ChatPanel from '../components/ChatPanel.vue'
 import VersionGraph from '../components/VersionGraph.vue'
 import Modal from '../components/Modal.vue'
 
-/* ---------- 资产导入（GLB/OBJ） ---------- */
+/* ---------- 资产导入（GLB/GLTF/OBJ） ---------- */
 const fileInput = ref(null)
 const uploading = ref(false)
 
@@ -34,7 +34,7 @@ async function onFileChange(e) {
   uploading.value = true
   try {
     const name = file.name.replace(/\.[^.]+$/, '') // 去扩展名作资产名
-    // 传当前会话 id：GLB/OBJ 落版本时同步推进该会话 active_version_id，保证继续对话从最新版本开始
+    // 传当前会话 id：GLB/GLTF/OBJ 落版本时同步推进该会话 active_version_id，保证继续对话从最新版本开始
     const res = await api.assets.upload(store.currentModel.id, file, name, store.currentSession && store.currentSession.id)
     const newVid = res.version && res.version.id
     await refreshVersionsAndSnapshot(newVid)
@@ -166,7 +166,7 @@ async function onPropsUpdated(vid) {
         <button
           class="btn btn-ghost head-btn"
           :disabled="uploading || !store.currentModel"
-          title="导入 GLB / OBJ 资产"
+          title="导入 GLB / GLTF / OBJ 资产"
           @click="openImport"
         >
           <Icon name="download" :size="15" />
@@ -181,8 +181,8 @@ async function onPropsUpdated(vid) {
           <Icon name="group" :size="15" />
           <span>模板</span>
         </button>
-        <!-- 隐藏文件选择：仅 .glb/.obj -->
-        <input ref="fileInput" type="file" accept=".glb,.obj" class="head-file" @change="onFileChange" />
+        <!-- 隐藏文件选择：仅 .glb/.gltf/.obj -->
+        <input ref="fileInput" type="file" accept=".glb,.gltf,.obj" class="head-file" @change="onFileChange" />
       </div>
     </div>
 

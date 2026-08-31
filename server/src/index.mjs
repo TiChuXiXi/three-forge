@@ -252,6 +252,7 @@ function resolveTemplateOne(key, schema, overrides) {
 function inferAssetKind(contentType) {
   const ct = (contentType || '').toLowerCase()
   if (/model\/gltf-binary|application\/octet-stream/.test(ct)) return 'glb'
+  if (/model\/gltf\+json/.test(ct)) return 'gltf'
   if (/text\/plain/.test(ct)) return 'obj'
   if (/image\/png/.test(ct)) return 'texture'
   if (/image\/jpeg/.test(ct)) return 'texture'
@@ -259,14 +260,41 @@ function inferAssetKind(contentType) {
   return null
 }
 
-/** 按 kind + Content-Type 派生资产扩展名（glb/obj 用 kind；texture 按 image 子类型） */
+/** 按 kind + Content-Type 派生资产扩展名（glb/obj/gltf 用 kind；texture 按 image 子类型） */
 function assetExt(kind, contentType) {
   if (kind === 'glb') return 'glb'
+  if (kind === 'gltf') return 'gltf'
   if (kind === 'obj') return 'obj'
   const ct = (contentType || '').toLowerCase()
   if (/jpeg/.test(ct)) return 'jpg'
   if (/webp/.test(ct)) return 'webp'
   return 'png'
+}
+
+/**
+ * 校验 GLTF 为纯内嵌 data URI 的单文件：递归遍历解析后的 gltf JSON，
+ * 凡对象的 uri 属性（buffers / images / shaders 等顶层数组元素由属性携带）非 `data:` 前缀
+ * 即视为外部引用（.bin / 贴图相对路径 / 绝对 URL），抛出 400。先校验后写盘，失败不落任何文件与版本行。
+ */
+function assertGltfEmbedded(gltf) {
+  let external = null
+  const walk = (v) => {
+    if (Array.isArray(v)) {
+      for (const it of v) walk(it)
+      return
+    }
+    if (v && typeof v === 'object') {
+      if (typeof v.uri === 'string' && !v.uri.startsWith('data:')) {
+        external = external || v.uri
+        return
+      }
+      for (const k of Object.keys(v)) walk(v[k])
+    }
+  }
+  walk(gltf)
+  if (external !== null) {
+    throw biz('GLTF 仅支持内嵌 data URI 的单文件（外部引用 .bin/贴图不受支持），请导出为内嵌格式', 400)
+  }
 }
 
 // 上传资产：原始二进制 body（必须路由级 express.raw，绕过全局 2mb JSON 限制）
@@ -276,11 +304,22 @@ app.post('/api/models/:id/assets', express.raw({ type: () => true, limit: '50mb'
   const body = req.body
   if (!Buffer.isBuffer(body) || body.length === 0) throw biz('上传内容为空', 400)
   const kind = inferAssetKind(req.headers['content-type'])
-  if (!kind) throw biz('不支持的 Content-Type，仅支持 GLB(model/gltf-binary/octet-stream)、OBJ(text/plain) 或 贴图(image/png|image/jpeg|image/webp)', 415)
+  if (!kind) throw biz('不支持的 Content-Type，仅支持 GLB(model/gltf-binary/octet-stream)、GLTF(model/gltf+json)、OBJ(text/plain) 或 贴图(image/png|image/jpeg|image/webp)', 415)
   const ext = assetExt(kind, req.headers['content-type'])
   const assetId = db.shortId('a_')
   // name 优先取 query 的 name，缺省「导入资产」
   const name = (typeof req.query.name === 'string' && req.query.name.trim() !== '') ? req.query.name.trim() : '导入资产'
+
+  // GLTF：仅接受内嵌 data URI 的单文件。先校验（合法 JSON + 无外部引用）再写盘，失败不落任何文件与版本行
+  if (kind === 'gltf') {
+    let gltf
+    try {
+      gltf = JSON.parse(body.toString('utf8'))
+    } catch {
+      throw biz('不是合法 GLTF JSON', 400)
+    }
+    assertGltfEmbedded(gltf)
+  }
 
   // 写入文件（用 db.assetFilePath 规避手工拼字符串）+ 插行
   const filePath = db.assetFilePath(assetId, ext)
@@ -315,10 +354,11 @@ app.get('/api/assets/:id', (req, res) => {
   if (!asset) throw biz('资产不存在', 404)
   const filePath = db.assetFilePath(asset.id, asset.ext)
   if (!existsSync(filePath)) throw biz('资产文件缺失', 404)
-  // 贴图用上传时记录的 mime（兜底 image/*）；glb/obj 按类型回字节流
+  // 贴图用上传时记录的 mime（兜底 image/*）；glb/obj/gltf 按类型回字节流
   let ct
   if (asset.kind === 'glb') ct = 'model/gltf-binary'
   else if (asset.kind === 'obj') ct = 'text/plain'
+  else if (asset.kind === 'gltf') ct = 'model/gltf+json'
   else ct = asset.mime || 'image/*'
   res.setHeader('Content-Type', ct)
   res.setHeader('Cache-Control', 'private, max-age=3600')

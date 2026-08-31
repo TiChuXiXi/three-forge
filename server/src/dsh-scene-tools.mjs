@@ -80,7 +80,7 @@ function schemaFor(op) {
     case 'scene.import_asset':
       return {
         assetId: { type: 'string', required: true, description: '已上传资产 id（来自上传接口，不能自造）' },
-        kind: { ...enumOf(['glb', 'obj']), description: '资产类型（glb/obj）', required: true },
+        kind: { ...enumOf(['glb', 'obj', 'gltf']), description: '资产类型（glb/obj/gltf）', required: true },
         name: { type: 'string', description: '资产在场景中的名称（缺省用 assetId）' },
         transform: openObj(),
         parent: { type: 'string', description: '父 group 的 id' },
@@ -126,7 +126,7 @@ function descriptionFor(op) {
     'scene.set_bg': '设置场景背景色（#RRGGBB），生成新版本。',
     'scene.set_ground': '设置地面与网格参数（visible/grid/color/size），生成新版本。',
     'scene.clear': '清空场景全部物体，生成新版本。',
-    'scene.import_asset': '把已经上传的 GLB/OBJ 资产作为物体放入场景（assetId 必须来自已上传资产、属于当前模型，不能自造），生成新版本。',
+    'scene.import_asset': '把已经上传的 GLB/OBJ/GLTF 资产作为物体放入场景（assetId 必须来自已上传资产、属于当前模型，不能自造），生成新版本。',
     'model.create': '新建一个模型（系统切换上下文），生成模型记录。',
     'model.rename': '重命名当前模型。',
     'model.list': '列出全部模型。',

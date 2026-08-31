@@ -27,16 +27,16 @@ model 对象：`{id,name,description,thumbnail,current_version_id,created_at,upd
 
 快照对象：见 design.md 第 3 节（scene+objects）。根版本 snapshot = `{"scene":{...默认},"objects":[]}`。
 
-## 2.1 资产与模板（GLB/OBJ 导入 + 参数化品类模板）
+## 2.1 资产与模板（GLB/GLTF/OBJ 导入 + 参数化品类模板）
 
 | 方法 | 路径 | 请求体 | 响应 |
 |---|---|---|---|
-| POST | /api/models/:id/assets | 原始二进制 body（Content-Type: `model/gltf-binary`/`application/octet-stream`→glb；`text/plain`→obj；`image/png`/`image/jpeg`/`image/webp`→texture；其余 415；`?name=` 可指定资产名；`?sessionId=` 可选，GLB/OBJ 落版本时同步推进该会话 active_version_id） | GLB/OBJ：`201 {asset, version}`（上传即落版本，导入即动作；带合法 `sessionId` 时该会话 active_version_id 同步推进）；texture：`201 {asset}`（贴图非场景物体，**不自动落版本**，由调用方经 `/actions` 应用）。asset 含 id/model_id/kind/name/ext/mime/size |
-| GET | /api/assets/:id | — | 资产字节流（glb→`model/gltf-binary`，obj→`text/plain`，texture→`asset.mime`（缺省 image/*）），`Cache-Control: private, max-age=3600` |
+| POST | /api/models/:id/assets | 原始二进制 body（Content-Type: `model/gltf-binary`/`application/octet-stream`→glb；`model/gltf+json`→gltf；`text/plain`→obj；`image/png`/`image/jpeg`/`image/webp`→texture；其余 415；`?name=` 可指定资产名；`?sessionId=` 可选，GLB/GLTF/OBJ 落版本时同步推进该会话 active_version_id） | GLB/GLTF/OBJ：`201 {asset, version}`（上传即落版本，导入即动作；带合法 `sessionId` 时该会话 active_version_id 同步推进）；texture：`201 {asset}`（贴图非场景物体，**不自动落版本**，由调用方经 `/actions` 应用）。asset 含 id/model_id/kind/name/ext/mime/size |
+| GET | /api/assets/:id | — | 资产字节流（glb→`model/gltf-binary`，gltf→`model/gltf+json`，obj→`text/plain`，texture→`asset.mime`（缺省 image/*）），`Cache-Control: private, max-age=3600` |
 | GET | /api/templates | — | `[{id,name,description,paramsSchema}]`（不含 actions 数组） |
 | POST | /api/models/:id/templates/:templateId/apply | `{overrides?, sessionId?}`（overrides 对象，值为字符串/数字/数组，占位替换用 `String(value)`；sessionId 可选，逐次落版本时同步推进该会话 active_version_id，缺失/非法即忽略） | `{finalVersionId, versions:[...]}`；参数缺失/动作失败返回 400（失败时已落版本保留在 DAG，可回滚） |
 
-- 上传逻辑：校验模型存在(404)、body 非空(400)、Content-Type 可推断(415)；写入 `server/data/assets/<shortId('a_')>.<ext>`；`db.createAsset`；随后读当前快照 `apply(scene.import_asset)`，成功则 `db.advanceVersion(modelId, sessionId, ...)`，失败则回滚已写文件+已插行并返回 400。`sessionId` 从 query 取（`?sessionId=xxx`），仅 GLB/OBJ 落版本时生效（texture 不落版本无会话更新）；缺失/不存在/不属于该模型时静默忽略（等同 sessionId=null）。
+- 上传逻辑：校验模型存在(404)、body 非空(400)、Content-Type 可推断(415)；GLTF(`model/gltf+json`) 额外校验为**内嵌 data URI 单文件**（递归扫描解析后 JSON 的 `uri` 属性，凡非 `data:` 前缀即 400「GLTF 仅支持内嵌 data URI 的单文件（外部引用 .bin/贴图不受支持），请导出为内嵌格式」，JSON 解析失败亦 400「不是合法 GLTF JSON」，先校验后写盘）；写入 `server/data/assets/<shortId('a_')>.<ext>`；`db.createAsset`；随后读当前快照 `apply(scene.import_asset)`，成功则 `db.advanceVersion(modelId, sessionId, ...)`，失败则回滚已写文件+已插行并返回 400。`sessionId` 从 query 取（`?sessionId=xxx`），仅 GLB/GLTF/OBJ 落版本时生效（texture 不落版本无会话更新）；缺失/不存在/不属于该模型时静默忽略（等同 sessionId=null）。
 - 模板应用：`paramsSchema` 每键带 `type: number|string|hex`；动作 params 中 `{{key}}` 取 `overrides[key]` 或 `paramsSchema[key].default`，缺失返回 `缺少模板参数 xxx`；type=number 用 `Number()`，hex/string 原样。逐条 `apply(snapshotCopy, action)`，**失败即中止**，返回 `{message, appliedVersionCount, errorAction}`；每次 `advanceVersion` 都传可选 `sessionId`（body 内，缺失/非法即忽略）。
 
 ## 2.1b 预设材质贴图库（内置索引 + 运行时按需下载）
@@ -110,7 +110,7 @@ model 对象：`{id,name,description,thumbnail,current_version_id,created_at,upd
 | scene.set_bg | `{color}` | 变更 | 背景色 |
 | scene.set_ground | `{visible?, grid?, color?, size?}` | 变更 | 地面/网格 |
 | scene.clear | `{}` | 变更 | 清空全部物体 |
-| scene.import_asset | `{assetId,kind,name?,transform?,parent?}` | 变更 | 把已上传的 GLB/OBJ 资产放入场景；assetId 必填（已上传资产 id，不能自造），kind∈glb/obj，材质由源文件决定（obj.modify 只能改 name/transform） |
+| scene.import_asset | `{assetId,kind,name?,transform?,parent?}` | 变更 | 把已上传的 GLB/GLTF/OBJ 资产放入场景；assetId 必填（已上传资产 id，不能自造），kind∈glb/gltf/obj，材质由源文件决定（obj.modify 只能改 name/transform） |
 | obj.add | `{kind,name,params?,material?,transform?,parent?}` | 变更 | 新增物体；kind∈box/sphere/cylinder/cone/torus/plane/text/group/ambient-light/directional-light/point-light；自动分配 id（o1,o2…全局自增） |
 | obj.modify | `{id, name?, params?, material?, transform?}` | 变更 | 部分更新 |
 | obj.duplicate | `{id}` | 变更 | 复制（含子树，新 id，位置偏移 +0.5,0,0.5） |

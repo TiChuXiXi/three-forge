@@ -111,16 +111,16 @@ const settings = {
   test: () => request('/settings/test', { method: 'POST' }),
 }
 
-/* ---------- 资产（GLB/OBJ）与品类模板（契约 §4） ---------- */
+/* ---------- 资产（GLB/GLTF/OBJ）与品类模板（契约 §4） ---------- */
 // 资产上传：body 为原始二进制，不走 JSON request()（request 仅发 JSON body）。
 // 上传后后端已自动 apply(scene.import_asset) 并落版本，返回 { asset, version }。
 const assets = {
   /**
    * 上传资产文件为原始二进制
    * @param {string} modelId 模型 id
-   * @param {File} file      用户选择的 .glb/.obj 文件
+   * @param {File} file      用户选择的 .glb/.gltf/.obj 文件
    * @param {string} [name]  资产名（缺省后端用「导入资产」）
-   * @param {string} [sessionId] 可选：GLB/OBJ 落版本时同步推进该会话 active_version_id
+   * @param {string} [sessionId] 可选：GLB/GLTF/OBJ 落版本时同步推进该会话 active_version_id
    * @returns {Promise<{asset, version}>}
    */
   async upload(modelId, file, name, sessionId) {

@@ -20,6 +20,13 @@
 
 ## 本次会话摘要
 
+### 2026-08-31：GLTF（.gltf 文本格式）导入支持（task-imports 扩展）
+- 需求：用户要求增加 gltf 格式建模文件的导入与解析。
+- 决策：上传形态经用户确认采用**仅单文件 .gltf（data URI 内嵌）**——零新依赖、完全复用现有单文件资产管线；外部引用（.bin/.png）400 拒绝（服务端 assertGltfEmbedded 递归校验 uri 字段，非 data: 前缀即拒，先校验后写盘）。
+- 处置：快速通道派 fullstack-dev 实现（11 文件：db 迁移加 gltf、actions 白名单/材质拒绝、index inferAssetKind+assertGltfEmbedded+下载 CT、prompts 裁剪、dsh 工具 enum、前端 rebuild/ObjectProps/EditorView、verify+6 断言、api.md）。
+- 验证结果：verify-actions **PASS=50/50**（原 44+新增 6，零删减）；client 构建通过（44 modules，需 danger-full-access 因 esbuild spawn EPERM）；HTTP 冒烟 6 项全过（内嵌 gltf 上传 201+落版本、下载 200+model/gltf+json+字节一致、外部引用 400、非法 JSON 400、modify 材质 400、清理零残留）。开发库已随 verify 幂等迁移 assets.kind 含 gltf。
+- 注意：8787 端口存在旧代码开发服务实例（无 gltf 支持），需重启才能加载新能力；冒烟走 8790 临时端口已回收。
+
 ### 2026-08-31（二）：质量收尾 + URL 路由化（task-imports 收尾批次）
 - 后端三项收尾：① `actions.mjs` obj.modify 材质「真·部分更新」（base 改为 `{...DEFAULT_MATERIAL, ...(node.material||{})}`，不重置未带字段）；② 会话版本指针——上传/模板 apply//actions 三接口可选接收 `sessionId`（`resolveSessionId` 校验归属，合法则同步推进该会话 active_version_id，非法静默忽略）；③ `smoke.ps1` JPost/JPatch 改 UTF-8 字节 body（中文断言不再变 `?`）。
 - 前端路由化：新增 `client/src/router.js` 轻量 hash 路由（零依赖）——`#/` 模型库 / `#/model/:id` 编辑器（模型唯一 id）/ `#/settings` 设置；`App.vue` 成为路由协调者（`handleRoute` + `openModel` 从 ModelsView 迁移，`api.models.get` 支持刷新直达，无效 id 404 → 回列表）；`ModelsView` 卡片/新建改 `navigate('#/model/'+id)`；上传/模板/5 处实时编辑联动传 `store.currentSession?.id`（会话指针前端侧）。

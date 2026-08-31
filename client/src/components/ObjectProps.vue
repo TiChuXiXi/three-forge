@@ -58,14 +58,14 @@ function colorPreview(c) {
 
 const materialColor = computed(() => colorPreview(selected.value && selected.value.material && selected.value.material.color))
 const kindText = computed(() => String((selected.value && selected.value.kind) || ''))
-// GLB/OBJ 资产节点：材质由源文件决定，本面板不渲染材质/参数表单，仅展示来源标识 + 变换
-const isAsset = computed(() => kindText.value === 'glb' || kindText.value === 'obj')
+// GLB/GLTF/OBJ 资产节点：材质由源文件决定，本面板不渲染材质/参数表单，仅展示来源标识 + 变换
+const isAsset = computed(() => kindText.value === 'glb' || kindText.value === 'gltf' || kindText.value === 'obj')
 
 const modelId = computed(() => store.currentModel && store.currentModel.id)
 const materialValue = computed(() => (selected.value && selected.value.material) || {})
 const hasTexture = computed(() => Boolean(materialValue.value.map && materialValue.value.map.assetId))
 
-// 实时编辑目标：非资产（glb/obj）、非 group、非 light，且默认挂 material/params 的普通物体
+// 实时编辑目标：非资产（glb/gltf/obj）、非 group、非 light，且默认挂 material/params 的普通物体
 const editable = computed(() => {
   if (!selected.value) return false
   if (isAsset.value) return false
@@ -287,10 +287,10 @@ async function applyPresetTexture(item) {
 
       <template v-if="isAsset">
         <div class="prop-card">
-          <div class="prop-sec">资产（GLB/OBJ）</div>
+          <div class="prop-sec">资产（GLB/GLTF/OBJ）</div>
           <div class="prop-row">
             <span class="prop-label">来源</span>
-            <span class="prop-value mono">{{ selected.kind === 'glb' ? 'GLB 二进制' : 'OBJ 文本' }}（材质由源文件决定）</span>
+            <span class="prop-value mono">{{ { glb: 'GLB 二进制', gltf: 'GLTF JSON 文本', obj: 'OBJ 文本' }[selected.kind] }}（材质由源文件决定）</span>
           </div>
           <div v-if="selected.assetId" class="prop-row">
             <span class="prop-label">资产 ID</span>

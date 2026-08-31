@@ -18,7 +18,7 @@ const ACTION_TABLE = [
   ['scene.set_bg', '{color}', '变更', '背景色（#RRGGBB）'],
   ['scene.set_ground', '{visible?, grid?, color?, size?}', '变更', '地面与网格参数'],
   ['scene.clear', '{}', '变更', '清空全部物体'],
-  ['scene.import_asset', '{assetId, kind, name?, transform?, parent?}', '变更', '把已上传的 GLB/OBJ 资产放入场景；assetId 必填（已上传资产 id，不能自造），kind 为 glb/obj，transform/parent 可选'],
+  ['scene.import_asset', '{assetId, kind, name?, transform?, parent?}', '变更', '把已上传的 GLB/OBJ/GLTF 资产放入场景；assetId 必填（已上传资产 id，不能自造），kind 为 glb/obj/gltf，材质由源文件决定，transform/parent 可选'],
   ['model.create', '{name, description?}', '变更', '新建模型（系统自动切换上下文）'],
   ['model.rename', '{name}', '变更', '重命名当前模型'],
   ['model.list', '{}', '查询', '列出全部模型'],
@@ -79,7 +79,7 @@ export function systemPrompt() {
 // ---------- 快照序列化（>6000 字符截断提示） ----------
 const SNAPSHOT_LIMIT = 6000
 
-/** glb/obj 资产节点的裁剪描述符：只暴露核心标识与变换摘要，绝不输出网格/材质细节 */
+/** glb/obj/gltf 资产节点的裁剪描述符：只暴露核心标识与变换摘要，绝不输出网格/材质细节 */
 function assetDescriptor(node) {
   const t = node.transform
   const vis = t && t.visible !== undefined ? t.visible : node.visible ?? true
@@ -89,7 +89,7 @@ function assetDescriptor(node) {
   return parts.join(' ') + ']'
 }
 
-/** 逐值序列化（缩进 1，与 JSON.stringify(v, null, 1) 风格一致）；数组内 glb/obj 节点用描述符替换 */
+/** 逐值序列化（缩进 1，与 JSON.stringify(v, null, 1) 风格一致）；数组内 glb/obj/gltf 节点用描述符替换 */
 function prettyValue(v, indent) {
   const pad = ' '.repeat(indent)
   if (v === null) return 'null'
@@ -110,9 +110,9 @@ function prettyValue(v, indent) {
   return String(v)
 }
 
-/** 节点级序列化：glb/obj 资产节点输出裁剪描述符，其余保持 JSON 文本 */
+/** 节点级序列化：glb/obj/gltf 资产节点输出裁剪描述符，其余保持 JSON 文本 */
 function prettyNode(v, indent) {
-  if (v && typeof v === 'object' && (v.kind === 'glb' || v.kind === 'obj')) {
+  if (v && typeof v === 'object' && (v.kind === 'glb' || v.kind === 'obj' || v.kind === 'gltf')) {
     return assetDescriptor(v)
   }
   return prettyValue(v, indent)

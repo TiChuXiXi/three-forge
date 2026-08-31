@@ -22,9 +22,9 @@ function getFont() {
 }
 
 /* ==========================================================================
- * GLB/OBJ 资产异步加载
+ * GLB/GLTF/OBJ 资产异步加载
  * --------------------------------------------------------------------------
- * 快照里 kind='glb'|'obj' 的节点只带 assetId/name/transform，不含几何/材质。
+ * 快照里 kind='glb'|'gltf'|'obj' 的节点只带 assetId/name/transform，不含几何/材质。
  * 加载策略：先放共享占位 Group + 半透明示意盒，异步 fetch 原始字节 → Blob URL →
  * loader 解析 → 产物挂入占位组。产物按 assetId 缓存于模块级 assetCache：
  *  - 同 assetId（短 id 全局唯一）跨快照复用，不重复下载/解析；
@@ -87,14 +87,15 @@ function cloneAssetRoot(root) {
   return inst
 }
 
-/** 解析资产原始字节为 THREE.Object3D（GLB→gltf.scene；OBJ→ObjGroup） */
+/** 解析资产原始字节为 THREE.Object3D（GLB/GLTF→gltf.scene；OBJ→ObjGroup） */
 async function fetchAssetRoot(assetId, kind) {
   const res = await fetch(api.assets.url(assetId))
   if (!res.ok) throw new Error('资产下载失败（HTTP ' + res.status + '）')
   const blob = await res.blob()
   const url = URL.createObjectURL(blob)
   try {
-    if (kind === 'glb') {
+    // GLB 二进制 / GLTF 文本 JSON（data URI 内嵌形态不发起外部请求，Blob URL 足够）
+    if (kind === 'glb' || kind === 'gltf') {
       const gltf = await new GLTFLoader().loadAsync(url)
       return gltf.scene
     }
@@ -361,7 +362,7 @@ export function buildObject(obj) {
   ) {
     node = makeLight(kind, params, transform)
     node.name = obj.name || obj.id
-  } else if (kind === 'glb' || kind === 'obj') {
+  } else if (kind === 'glb' || kind === 'gltf' || kind === 'obj') {
     // 资产占位组：先放半透明示意盒（体现「加载中」），异步加载产物后替换。
     // 材质由源文件决定，Geo/材质经 assetCache 缓存复用，不在此处兜底默认几何。
     node = new THREE.Group()
@@ -404,7 +405,7 @@ export function rebuildObjects(objectRoot, snapshot) {
 }
 
 /** 递归释放几何体与材质（含 group 子树），避免显存泄漏。
- *  注意：GLB/OBJ 资产产物在 assetCache 中按 assetId 缓存，被多个节点/快照复用，
+ *  注意：GLB/GLTF/OBJ 资产产物在 assetCache 中按 assetId 缓存，被多个节点/快照复用，
  *  故标记为 isAssetRoot 的节点（及其子树）不在此处 dispose，只释放占位盒等临时资源；
  *  仅当资产根自身也被当作普通节点时才 dispose 属正常范围（本实现不走该路径）。 */
 export function disposeTree(root) {
