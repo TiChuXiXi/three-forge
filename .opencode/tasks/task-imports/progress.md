@@ -12,8 +12,9 @@
 - [x] 后端：`assets` 表 + `scene.import_asset` 动作 + 上传/下载/模板接口 + prompts 裁剪 + dsh-tools 工具 + verify 断言（含删除模型清文件修复）
 - [x] 前端：导入/模板入口 + `rebuild.js` GLTF/OBJLoader 异步占位加载 + ObjectProps 兼容
 - [x] **材质贴图上传 & 实时属性编辑**：assets.kind 幂等迁移支持 texture（image/* 上传不落版本）、`material.map={assetId}` 引用（mergeMaterial 校验 + rebuild TextureLoader 共享缓存）、通用动作接口 `POST /api/models/:id/actions`（非对话落版本通道）、ObjectProps 材质/参数实时编辑（@change 动作化 + @updated 刷新链路）
-- [x] 验证：`verify-actions` PASS=40/40；`client` 构建通过（43 modules）；上传 png/texture、/actions modify、map 应用、拒绝路径 curl 实测通过
-- [ ] 完整联调验收（真实 GLB + 贴图文件 + 浏览器/CDP 截图评审）——需用户侧配合
+- [x] **预设材质贴图库（ambientCG CC0 运行时一键下载）**：仓库内置索引（8 分类→ambientCG 映射 + TTL 6h 内存缓存 + isKnownAsset 白名单），`GET /api/preset-textures` + `POST /api/models/:id/preset-textures/:assetId`（下载 1024-PNG 免 zip 单文件落 texture 资产，不落版本）；前端 ObjectProps 贴图卡新增「从预设库选择…」Modal（分类 tabs + 缩略图网格 + 点击下载即 modify 应用）
+- [x] 验证：`verify-actions` PASS=40/40（无回归）；`client` 构建通过（43 modules）；ambientCG API 实测（v2 实际端点 /full_json，previewImage['1024-PNG'] 直链）+ 列表/下载/400 拒绝/缓存命中 curl 实测通过
+- [ ] 完整联调验收（真实 GLB + 贴图 + 浏览器/CDP 截图评审）——需用户侧配合
 - [ ] ~~材质贴图上传 & 实时属性编辑~~（已完成，见上）
 
 ## 本次会话摘要
